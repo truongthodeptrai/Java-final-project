@@ -1,0 +1,21 @@
+# Build & compiled outputs
+bin/
+out/
+*.class
+
+# Explicitly allow third-party libraries in lib/
+!lib/
+!lib/*.jar
+
+# IDE configurations
+.idea/
+*.iml
+.vscode/
+.settings/
+.project
+.classpath
+
+# OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

@@ -1,0 +1,27 @@
+# =====================================================================
+# ChatConnect Configuration (Template / Example)
+# Copy this file to config.properties and update with your local values.
+# NEVER commit real personal email passwords or API keys to Git!
+# =====================================================================
+
+# --- PostgreSQL Database ---
+db.url=jdbc:postgresql://localhost:5432/chatconnect
+db.user=postgres
+db.password=YOUR_DB_PASSWORD
+
+# --- TCP Socket Server (Realtime Chat) ---
+server.host=localhost
+server.port=5555
+
+# --- SMTP Email (Forgot Password - Gmail STARTTLS) ---
+mail.host=smtp.gmail.com
+mail.port=587
+mail.user=your.email@gmail.com
+mail.password=YOUR_GMAIL_APP_PASSWORD
+
+# --- LLM API (AI Assistant - Gemini OpenAI-compatible or OpenAI) ---
+# Gemini OpenAI-compatible: https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+# OpenAI:                   https://api.openai.com/v1/chat/completions
+llm.api.url=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
+llm.api.key=YOUR_LLM_API_KEY
+llm.model=gemini-2.5-flash
