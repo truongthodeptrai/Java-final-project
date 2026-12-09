@@ -24,4 +24,4 @@ mail.password=YOUR_GMAIL_APP_PASSWORD
 # OpenAI:                   https://api.openai.com/v1/chat/completions
 llm.api.url=https://generativelanguage.googleapis.com/v1beta/openai/chat/completions
 llm.api.key=YOUR_LLM_API_KEY
-llm.model=gemini-2.5-flash
+llm.model=gemini-3.5-flash-lite
