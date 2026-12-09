@@ -1,11 +1,16 @@
 package user;
 
+import user.dao.UserAuthDAO;
+import user.service.UserSession;
+
 import javax.swing.*;
-import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.security.PrivateKey;
+import java.sql.SQLException;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Hộp thoại Đổi mật khẩu (ChangePasswordDialog)
@@ -22,20 +27,25 @@ public class ChangePasswordDialog extends JDialog {
     private JButton btnCancel;
 
     private final Frame parentFrame;
+    private final UserAuthDAO userAuthDAO = new UserAuthDAO();
     private final String username;
+    private boolean submitting = false;
 
     public ChangePasswordDialog() {
-        this(null, "currentUser");
+        this(null, UserSession.getInstance().getCurrentUsername());
     }
 
     public ChangePasswordDialog(Frame parent) {
-        this(parent, "currentUser");
+        this(parent, UserSession.getInstance().getCurrentUsername());
     }
 
     public ChangePasswordDialog(Frame parent, String username) {
         super(parent, "Đổi mật khẩu - ChatConnect", true);
         this.parentFrame = parent;
-        this.username = (username != null && !username.trim().isEmpty()) ? username : "currentUser";
+        String resolved = (username != null && !username.trim().isEmpty())
+                ? username.trim()
+                : UserSession.getInstance().getCurrentUsername();
+        this.username = (resolved != null && !resolved.isEmpty()) ? resolved : "";
         initComponents();
     }
 
@@ -180,7 +190,10 @@ public class ChangePasswordDialog extends JDialog {
         title.setFont(UserUITheme.FONT_TITLE_MEDIUM);
         title.setForeground(Color.WHITE);
 
-        JLabel subtitle = new JLabel("Tài khoản: " + username + " • Tăng cường an toàn cho tài khoản");
+        String subText = username.isEmpty()
+                ? "Cập nhật mật khẩu và mã hóa lại khóa bảo mật E2EE"
+                : "Tài khoản: @" + username + " • Tăng cường an toàn cho tài khoản";
+        JLabel subtitle = new JLabel(subText);
         subtitle.setFont(UserUITheme.FONT_SMALL);
         subtitle.setForeground(new Color(195, 210, 230));
 
@@ -246,60 +259,155 @@ public class ChangePasswordDialog extends JDialog {
     }
 
     private void processChangePassword() {
+        if (submitting) {
+            return;
+        }
+
         String currentPass = new String(txtCurrentPass.getPassword()).trim();
         String newPass = new String(txtNewPass.getPassword()).trim();
         String confirmPass = new String(txtConfirmPass.getPassword()).trim();
 
         // 1. Kiểm tra rỗng
         if (currentPass.isEmpty()) {
-            lblError.setText("Vui lòng nhập mật khẩu hiện tại!");
-            txtCurrentPass.requestFocus();
+            showError("Vui lòng nhập mật khẩu hiện tại!", txtCurrentPass);
             return;
         }
 
         if (newPass.isEmpty()) {
-            lblError.setText("Vui lòng nhập mật khẩu mới!");
-            txtNewPass.requestFocus();
+            showError("Vui lòng nhập mật khẩu mới!", txtNewPass);
             return;
         }
 
         if (confirmPass.isEmpty()) {
-            lblError.setText("Vui lòng xác nhận mật khẩu mới!");
-            txtConfirmPass.requestFocus();
+            showError("Vui lòng xác nhận mật khẩu mới!", txtConfirmPass);
             return;
         }
 
         // 2. Độ dài tối thiểu
         if (newPass.length() < 6) {
-            lblError.setText("Mật khẩu mới phải có ít nhất 6 ký tự!");
-            txtNewPass.requestFocus();
+            showError("Mật khẩu mới phải có ít nhất 6 ký tự!", txtNewPass);
             return;
         }
 
         // 3. Trùng mật khẩu cũ
         if (newPass.equals(currentPass)) {
-            lblError.setText("Mật khẩu mới không được trùng với mật khẩu hiện tại!");
-            txtNewPass.requestFocus();
+            showError("Mật khẩu mới không được trùng với mật khẩu hiện tại!", txtNewPass);
             return;
         }
 
         // 4. Khớp xác nhận
         if (!newPass.equals(confirmPass)) {
-            lblError.setText("Mật khẩu xác nhận không trùng khớp với mật khẩu mới!");
-            txtConfirmPass.requestFocus();
+            showError("Mật khẩu xác nhận không trùng khớp với mật khẩu mới!", txtConfirmPass);
             return;
         }
 
-        lblError.setText(" ");
+        setLoadingState(true, "Đang xác thực mật khẩu và mã hóa lại khóa E2EE...");
 
-        JOptionPane.showMessageDialog(
-                this,
-                "Đổi mật khẩu thành công!\n\nMật khẩu tài khoản '" + username + "' đã được cập nhật thành công vào hệ thống.",
-                "Thành công",
-                JOptionPane.INFORMATION_MESSAGE
-        );
+        SwingWorker<String, Void> worker = new SwingWorker<>() {
+            @Override
+            protected String doInBackground() throws Exception {
+                UserSession session = UserSession.getInstance();
+                long targetUserId = -1L;
+                PrivateKey cachedKey = null;
+                String targetUsername = username;
 
-        dispose();
+                if (session.isLoggedIn() && (username.isEmpty()
+                        || username.equalsIgnoreCase(session.getCurrentUsername()))) {
+                    targetUserId = session.getCurrentUserId();
+                    cachedKey = session.getPrivateKey();
+                    targetUsername = session.getCurrentUsername();
+                } else if (!username.isEmpty()) {
+                    UserAuthDAO.UserRecord found = userAuthDAO.findByUsernameOrEmail(username);
+                    if (found != null) {
+                        targetUserId = found.getId();
+                        targetUsername = found.getUsername();
+                    }
+                }
+
+                if (targetUserId <= 0) {
+                    throw new IllegalArgumentException("Không xác định được tài khoản đang đăng nhập!");
+                }
+
+                PrivateKey protectedKey = userAuthDAO.changePassword(targetUserId, currentPass, newPass, cachedKey);
+
+                if (session.isLoggedIn() && session.getCurrentUserId() == targetUserId) {
+                    UserAuthDAO.UserRecord refreshed = userAuthDAO.findById(targetUserId);
+                    if (refreshed != null) {
+                        session.setCurrentUser(refreshed);
+                    }
+                    session.setPrivateKey(protectedKey);
+                }
+
+                return targetUsername;
+            }
+
+            @Override
+            protected void done() {
+                setLoadingState(false, " ");
+                try {
+                    String updatedUsername = get();
+                    JOptionPane.showMessageDialog(
+                            ChangePasswordDialog.this,
+                            "Đổi mật khẩu thành công!\n\n"
+                                    + "• Tài khoản @" + updatedUsername + " đã được cập nhật mật khẩu mới.\n"
+                                    + "• Khóa bí mật E2EE (RSA Private Key) đã được mã hóa lại an toàn theo mật khẩu mới.",
+                            "Đổi mật khẩu thành công",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    showError("Quá trình đổi mật khẩu bị gián đoạn.", null);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    if (cause instanceof IllegalArgumentException) {
+                        showError(cause.getMessage(), txtCurrentPass);
+                        txtCurrentPass.selectAll();
+                    } else if (cause instanceof SQLException) {
+                        showError("Lỗi kết nối cơ sở dữ liệu PostgreSQL.", null);
+                        JOptionPane.showMessageDialog(
+                                ChangePasswordDialog.this,
+                                "Không thể cập nhật mật khẩu vào PostgreSQL:\n" + cause.getMessage(),
+                                "Lỗi cơ sở dữ liệu",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    } else {
+                        String msg = cause != null && cause.getMessage() != null
+                                ? cause.getMessage()
+                                : "Đã xảy ra lỗi khi đổi mật khẩu.";
+                        showError(msg, null);
+                        JOptionPane.showMessageDialog(
+                                ChangePasswordDialog.this,
+                                "Không thể đổi mật khẩu:\n" + msg,
+                                "Lỗi đổi mật khẩu",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    }
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void setLoadingState(boolean loading, String statusMessage) {
+        submitting = loading;
+        btnUpdate.setEnabled(!loading);
+        btnCancel.setEnabled(!loading);
+        txtCurrentPass.setEnabled(!loading);
+        txtNewPass.setEnabled(!loading);
+        txtConfirmPass.setEnabled(!loading);
+        btnUpdate.setText(loading ? "Đang cập nhật..." : "Cập nhật mật khẩu");
+        setCursor(Cursor.getPredefinedCursor(loading ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        lblError.setForeground(loading ? UserUITheme.COLOR_PRIMARY : UserUITheme.COLOR_DANGER);
+        lblError.setText(statusMessage);
+    }
+
+    private void showError(String message, Component target) {
+        lblError.setForeground(UserUITheme.COLOR_DANGER);
+        lblError.setText("⚠️ " + message);
+        if (target != null) {
+            target.requestFocus();
+        }
     }
 
     public static void main(String[] args) {

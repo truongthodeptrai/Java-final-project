@@ -1,10 +1,13 @@
 package user;
 
+import user.dao.UserAuthDAO;
+
 import javax.swing.*;
-import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.sql.SQLException;
 import java.time.LocalDate;
+import java.util.concurrent.ExecutionException;
 import java.util.regex.Pattern;
 
 /**
@@ -38,7 +41,9 @@ public class RegisterDialog extends JDialog {
     private JButton btnCancel;
 
     private final Frame parentFrame;
+    private final UserAuthDAO userAuthDAO = new UserAuthDAO();
     private String registeredUsername = null;
+    private boolean submitting = false;
 
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "^[a-zA-Z0-9_+&*-]+(?:\\.[a-zA-Z0-9_+&*-]+)*@(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,7}$"
@@ -353,6 +358,10 @@ public class RegisterDialog extends JDialog {
     }
 
     private void processRegister() {
+        if (submitting) {
+            return;
+        }
+
         String username = getFieldValue(txtUsername, "Nhập tên đăng nhập...");
         String password = new String(txtPassword.getPassword()).trim();
         String confirmPassword = new String(txtConfirmPassword.getPassword()).trim();
@@ -397,13 +406,17 @@ public class RegisterDialog extends JDialog {
             showError("Vui lòng nhập đầy đủ Họ và tên!", txtFullName);
             return;
         }
+        if (fullName.length() > 100) {
+            showError("Họ và tên không được vượt quá 100 ký tự!", txtFullName);
+            return;
+        }
 
         // 4. Kiểm tra Email
         if (email.isEmpty()) {
             showError("Vui lòng nhập địa chỉ Email!", txtEmail);
             return;
         }
-        if (!EMAIL_PATTERN.matcher(email).matches()) {
+        if (email.length() > 255 || !EMAIL_PATTERN.matcher(email).matches()) {
             showError("Địa chỉ Email không đúng định dạng (vd: user@gmail.com)!", txtEmail);
             return;
         }
@@ -424,8 +437,12 @@ public class RegisterDialog extends JDialog {
             return;
         }
 
-        // 6. Giới tính
+        // 6. Giới tính & Địa chỉ
         String gender = rdoMale.isSelected() ? "Nam" : (rdoFemale.isSelected() ? "Nữ" : "Khác");
+        if (address.length() > 255) {
+            showError("Địa chỉ không được vượt quá 255 ký tự!", txtAddress);
+            return;
+        }
 
         // 7. Đồng ý điều khoản
         if (!chkTerms.isSelected()) {
@@ -433,31 +450,93 @@ public class RegisterDialog extends JDialog {
             return;
         }
 
-        lblError.setText(" ");
+        setLoadingState(true, "Đang tạo tài khoản và sinh khóa bảo mật RSA-2048...");
 
-        // Hiển thị thông báo đăng ký thành công
-        String successMsg = "🎉 Đăng ký tài khoản thành công!\n\n"
-                + "Thông tin tài khoản đã tạo:\n"
-                + "• Tên đăng nhập: " + username + "\n"
-                + "• Họ và tên: " + fullName + "\n"
-                + "• Email: " + email + "\n"
-                + "• Ngày sinh: " + String.format("%02d/%02d/%d", day, month, year) + "\n"
-                + "• Giới tính: " + gender + "\n"
-                + (address.isEmpty() ? "" : "• Địa chỉ: " + address + "\n")
-                + "\nBạn có thể đăng nhập ngay bằng tài khoản này.";
+        SwingWorker<UserAuthDAO.UserRecord, Void> worker = new SwingWorker<>() {
+            @Override
+            protected UserAuthDAO.UserRecord doInBackground() throws Exception {
+                return userAuthDAO.register(username, password, fullName, email, address, dob, gender);
+            }
 
-        JOptionPane.showMessageDialog(
-                this,
-                successMsg,
-                "Đăng ký thành công",
-                JOptionPane.INFORMATION_MESSAGE
-        );
+            @Override
+            protected void done() {
+                setLoadingState(false, " ");
+                try {
+                    UserAuthDAO.UserRecord created = get();
+                    String successMsg = "Đăng ký tài khoản thành công!\n\n"
+                            + "Thông tin tài khoản đã tạo:\n"
+                            + "• Tên đăng nhập: " + created.getUsername() + "\n"
+                            + "• Họ và tên: " + created.getFullName() + "\n"
+                            + "• Email: " + created.getEmail() + "\n"
+                            + "• Ngày sinh: " + String.format("%02d/%02d/%d", day, month, year) + "\n"
+                            + "• Giới tính: " + created.getDisplayGender() + "\n"
+                            + (created.getAddress() != null && !created.getAddress().isEmpty()
+                                    ? "• Địa chỉ: " + created.getAddress() + "\n" : "")
+                            + "• Bảo mật E2EE: Đã khởi tạo cặp khóa RSA-2048\n\n"
+                            + "Bạn có thể đăng nhập ngay bằng tài khoản này.";
 
-        this.registeredUsername = username;
-        dispose();
+                    JOptionPane.showMessageDialog(
+                            RegisterDialog.this,
+                            successMsg,
+                            "Đăng ký thành công",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+
+                    registeredUsername = created.getUsername();
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    showError("Quá trình đăng ký bị gián đoạn.", null);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    if (cause instanceof IllegalArgumentException) {
+                        String msg = cause.getMessage();
+                        Component target = (msg != null && msg.toLowerCase().contains("email")) ? txtEmail : txtUsername;
+                        showError(msg, target);
+                    } else if (cause instanceof SQLException) {
+                        showError("Không thể kết nối cơ sở dữ liệu PostgreSQL.", null);
+                        JOptionPane.showMessageDialog(
+                                RegisterDialog.this,
+                                "Lỗi cơ sở dữ liệu khi đăng ký tài khoản:\n" + cause.getMessage()
+                                        + "\n\nVui lòng kiểm tra PostgreSQL và cấu hình trong config.properties.",
+                                "Lỗi kết nối CSDL",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    } else {
+                        String msg = cause != null && cause.getMessage() != null
+                                ? cause.getMessage()
+                                : "Đã xảy ra lỗi khi tạo tài khoản.";
+                        showError(msg, null);
+                        JOptionPane.showMessageDialog(
+                                RegisterDialog.this,
+                                "Không thể hoàn tất đăng ký tài khoản:\n" + msg,
+                                "Lỗi đăng ký",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    }
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void setLoadingState(boolean loading, String statusText) {
+        submitting = loading;
+        btnRegister.setEnabled(!loading);
+        btnCancel.setEnabled(!loading);
+        btnRegister.setText(loading ? "Đang tạo tài khoản..." : "Đăng ký tài khoản");
+        setCursor(Cursor.getPredefinedCursor(loading ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        if (loading) {
+            lblError.setForeground(UserUITheme.COLOR_PRIMARY);
+            lblError.setText(statusText);
+        } else {
+            lblError.setForeground(UserUITheme.COLOR_DANGER);
+            lblError.setText(statusText);
+        }
     }
 
     private void showError(String message, Component target) {
+        lblError.setForeground(UserUITheme.COLOR_DANGER);
         lblError.setText("⚠️ " + message);
         if (target != null) {
             target.requestFocus();

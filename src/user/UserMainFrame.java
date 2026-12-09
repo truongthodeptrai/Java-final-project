@@ -1,9 +1,15 @@
 package user;
 
+import user.dao.UserAuthDAO;
+import user.service.ChatClient;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.plaf.basic.BasicSplitPaneDivider;
 import javax.swing.plaf.basic.BasicSplitPaneUI;
 import java.awt.*;
+import java.awt.event.WindowAdapter;
+import java.awt.event.WindowEvent;
 import java.util.List;
 
 /**
@@ -16,7 +22,8 @@ import java.util.List;
 public class UserMainFrame extends JFrame {
 
     private final String currentUsername;
-    private final String currentDisplayName;
+    private String currentDisplayName;
+    private ChatClient.ChatEventListener sessionEventListener;
 
     // 3 Cột chính
     private UserSidebar sidebar;
@@ -29,19 +36,44 @@ public class UserMainFrame extends JFrame {
     private boolean isDetailsVisible = true;
 
     public UserMainFrame() {
-        this("nguyen_van_a", "Nguyễn Văn An");
+        this(
+                UserSession.getInstance().getCurrentUsername(),
+                UserSession.getInstance().getCurrentFullName()
+        );
     }
 
     public UserMainFrame(String username) {
-        this(username, "Nguyễn Văn An");
+        this(
+                username,
+                resolveDisplayNameForUsername(username)
+        );
     }
 
     public UserMainFrame(String username, String displayName) {
         super("ChatConnect - Ứng dụng Trò chuyện Trực tuyến");
-        this.currentUsername = (username != null && !username.trim().isEmpty()) ? username : "nguyen_van_a";
-        this.currentDisplayName = (displayName != null && !displayName.trim().isEmpty()) ? displayName : "Nguyễn Văn An";
+        UserAuthDAO.UserRecord sessionUser = UserSession.getInstance().getCurrentUser();
+        String fallbackUser = (sessionUser != null && sessionUser.getUsername() != null)
+                ? sessionUser.getUsername()
+                : "user";
+        String fallbackName = (sessionUser != null && sessionUser.getFullName() != null)
+                ? sessionUser.getFullName()
+                : fallbackUser;
+
+        this.currentUsername = (username != null && !username.trim().isEmpty()) ? username.trim() : fallbackUser;
+        this.currentDisplayName = (displayName != null && !displayName.trim().isEmpty()) ? displayName.trim() : fallbackName;
+        setTitle("ChatConnect - " + this.currentDisplayName + " (@" + this.currentUsername + ")");
 
         initComponents();
+        attachSessionListeners();
+    }
+
+    private static String resolveDisplayNameForUsername(String username) {
+        UserAuthDAO.UserRecord sessionUser = UserSession.getInstance().getCurrentUser();
+        if (sessionUser != null && sessionUser.getFullName() != null
+                && (username == null || username.equalsIgnoreCase(sessionUser.getUsername()))) {
+            return sessionUser.getFullName();
+        }
+        return (username != null && !username.trim().isEmpty()) ? username.trim() : "Người dùng";
     }
 
     private void initComponents() {
@@ -255,22 +287,21 @@ public class UserMainFrame extends JFrame {
     }
 
     /**
-     * Mở ProfileDialog (Cập nhật thông tin tài khoản)
+     * Mở ProfileDialog (U2: tải và cập nhật thông tin thật từ PostgreSQL)
      */
     public void openProfileDialog() {
-        ProfileDialog dialog = new ProfileDialog(
-                this, currentUsername, currentDisplayName, currentUsername + "@gmail.com",
-                "227 Nguyễn Văn Cừ, Quận 5, TP.HCM", 15, 8, 2000, "Nam"
-        );
+        ProfileDialog dialog = new ProfileDialog(this);
         dialog.setVisible(true);
 
         if (dialog.isSaved()) {
-            sidebar.updateDisplayName(dialog.getUpdatedFullName());
+            this.currentDisplayName = dialog.getUpdatedFullName();
+            sidebar.updateDisplayName(this.currentDisplayName);
+            setTitle("ChatConnect - " + this.currentDisplayName + " (@" + this.currentUsername + ")");
         }
     }
 
     /**
-     * Mở ChangePasswordDialog (Đổi mật khẩu)
+     * Mở ChangePasswordDialog (U4: đổi mật khẩu & mã hóa lại Private Key E2EE)
      */
     public void openChangePasswordDialog() {
         ChangePasswordDialog dialog = new ChangePasswordDialog(this, currentUsername);
@@ -369,10 +400,54 @@ public class UserMainFrame extends JFrame {
         dialog.setVisible(true);
     }
 
+    private void attachSessionListeners() {
+        // Đóng kết nối Socket sạch sẽ khi người dùng đóng cửa sổ ứng dụng
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                detachSessionListeners();
+                UserSession.getInstance().logout();
+            }
+        });
+
+        ChatClient chatClient = UserSession.getInstance().getChatClient();
+        if (chatClient != null) {
+            sessionEventListener = new ChatClient.ChatEventListener() {
+                @Override
+                public void onForceLogout(String reason) {
+                    detachSessionListeners();
+                    UserSession.getInstance().logout();
+                    JOptionPane.showMessageDialog(
+                            UserMainFrame.this,
+                            reason,
+                            "Phiên đăng nhập đã kết thúc",
+                            JOptionPane.WARNING_MESSAGE
+                    );
+                    dispose();
+                    SwingUtilities.invokeLater(() -> {
+                        LoginFrame loginFrame = new LoginFrame();
+                        loginFrame.setVisible(true);
+                    });
+                }
+            };
+            chatClient.addListener(sessionEventListener);
+        }
+    }
+
+    private void detachSessionListeners() {
+        ChatClient chatClient = UserSession.getInstance().getChatClient();
+        if (chatClient != null && sessionEventListener != null) {
+            chatClient.removeListener(sessionEventListener);
+        }
+        sessionEventListener = null;
+    }
+
     /**
-     * Xử lý Đăng xuất -> Quay lại màn hình LoginFrame
+     * Xử lý Đăng xuất -> Đóng kết nối Socket, xóa UserSession và quay lại LoginFrame
      */
     private void handleLogout() {
+        detachSessionListeners();
+        UserSession.getInstance().logout();
         dispose();
         SwingUtilities.invokeLater(() -> {
             LoginFrame loginFrame = new LoginFrame();

@@ -1,11 +1,21 @@
 package user;
 
+import common.ConfigManager;
+import server.ChatServer;
+import user.dao.UserAuthDAO;
+import user.service.ChatClient;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.concurrent.ExecutionException;
+import java.util.prefs.Preferences;
 
 /**
  * Màn hình Đăng nhập (LoginFrame)
@@ -13,6 +23,9 @@ import java.awt.event.KeyEvent;
  * kết nối đồng bộ với RegisterDialog, ForgotPasswordDialog, ProfileDialog và ChangePasswordDialog.
  */
 public class LoginFrame extends JFrame {
+
+    private static final String USERNAME_PLACEHOLDER = "Nhập tên đăng nhập hoặc email...";
+    private static final String PREF_REMEMBER_USER = "remembered_username";
 
     private JTextField txtUsername;
     private JPasswordField txtPassword;
@@ -23,13 +36,13 @@ public class LoginFrame extends JFrame {
     private JButton btnRegister;
     private JButton btnForgotPassword;
 
-    // Các nút truy cập nhanh sau khi đăng nhập
-    private JButton btnDemoProfile;
-    private JButton btnDemoChangePass;
+    private final UserAuthDAO userAuthDAO = new UserAuthDAO();
+    private boolean loggingIn = false;
 
     public LoginFrame() {
         super("ChatConnect - Đăng nhập hệ thống");
         initComponents();
+        loadRememberedUsername();
     }
 
     private void initComponents() {
@@ -249,7 +262,7 @@ public class LoginFrame extends JFrame {
         formCenter.add(lblUser);
         formCenter.add(Box.createVerticalStrut(6));
 
-        txtUsername = UserUITheme.createTextField("Nhập tên đăng nhập hoặc email...");
+        txtUsername = UserUITheme.createTextField(USERNAME_PLACEHOLDER);
         txtUsername.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
         txtUsername.setAlignmentX(Component.LEFT_ALIGNMENT);
         formCenter.add(txtUsername);
@@ -364,17 +377,17 @@ public class LoginFrame extends JFrame {
 
         panel.add(formCenter, BorderLayout.CENTER);
 
-        // Thanh công cụ hỗ trợ trải nghiệm sau khi đăng nhập (ProfileDialog & ChangePasswordDialog)
-        JPanel bottomDemoBar = createSupportDialogsBar();
-        panel.add(bottomDemoBar, BorderLayout.SOUTH);
+        // Thanh trạng thái kết nối phía dưới form
+        JPanel bottomFooterBar = createFooterBar();
+        panel.add(bottomFooterBar, BorderLayout.SOUTH);
 
         return panel;
     }
 
     /**
-     * Thanh truy cập nhanh các Dialog hỗ trợ sau đăng nhập
+     * Thanh ghi chú cấu hình kết nối phía dưới form đăng nhập
      */
-    private JPanel createSupportDialogsBar() {
+    private JPanel createFooterBar() {
         JPanel bar = new JPanel(new BorderLayout());
         bar.setOpaque(false);
         bar.setBorder(new CompoundBorder(
@@ -382,35 +395,45 @@ public class LoginFrame extends JFrame {
                 new EmptyBorder(12, 0, 0, 0)
         ));
 
-        JLabel lblHelp = new JLabel("Dialog hỗ trợ sau đăng nhập:");
-        lblHelp.setFont(UserUITheme.FONT_SMALL);
-        lblHelp.setForeground(UserUITheme.COLOR_TEXT_SECONDARY);
+        String serverInfo;
+        try {
+            serverInfo = ConfigManager.getServerHost() + ":" + ConfigManager.getServerPort();
+        } catch (RuntimeException ex) {
+            serverInfo = "chưa cấu hình";
+        }
 
-        JPanel btnGroup = new JPanel(new FlowLayout(FlowLayout.RIGHT, 10, 0));
-        btnGroup.setOpaque(false);
+        JLabel lblInfo = new JLabel("Kết nối PostgreSQL & Realtime Socket (" + serverInfo + ")");
+        lblInfo.setFont(UserUITheme.FONT_SMALL);
+        lblInfo.setForeground(UserUITheme.COLOR_TEXT_SECONDARY);
 
-        btnDemoProfile = UserUITheme.createSecondaryButton("Hồ sơ cá nhân");
-        btnDemoProfile.setFont(UserUITheme.FONT_SMALL_BOLD);
-        btnDemoProfile.setBorder(new CompoundBorder(
-                new UserUITheme.RoundedLineBorder(UserUITheme.COLOR_BORDER, 6, 1),
-                new EmptyBorder(6, 14, 6, 14)
-        ));
-        btnDemoProfile.addActionListener(e -> openProfileDialog());
-
-        btnDemoChangePass = UserUITheme.createSecondaryButton("Đổi mật khẩu");
-        btnDemoChangePass.setFont(UserUITheme.FONT_SMALL_BOLD);
-        btnDemoChangePass.setBorder(new CompoundBorder(
-                new UserUITheme.RoundedLineBorder(UserUITheme.COLOR_BORDER, 6, 1),
-                new EmptyBorder(6, 14, 6, 14)
-        ));
-        btnDemoChangePass.addActionListener(e -> openChangePasswordDialog());
-
-        btnGroup.add(btnDemoProfile);
-        btnGroup.add(btnDemoChangePass);
-
-        bar.add(lblHelp, BorderLayout.WEST);
-        bar.add(btnGroup, BorderLayout.EAST);
+        bar.add(lblInfo, BorderLayout.WEST);
         return bar;
+    }
+
+    private void loadRememberedUsername() {
+        try {
+            Preferences prefs = Preferences.userNodeForPackage(LoginFrame.class);
+            String savedUser = prefs.get(PREF_REMEMBER_USER, "");
+            if (savedUser != null && !savedUser.isBlank()) {
+                txtUsername.setText(savedUser);
+                txtUsername.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
+                chkRemember.setSelected(true);
+                SwingUtilities.invokeLater(() -> txtPassword.requestFocusInWindow());
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void saveRememberedUsername(String username) {
+        try {
+            Preferences prefs = Preferences.userNodeForPackage(LoginFrame.class);
+            if (chkRemember.isSelected() && username != null && !username.isBlank()) {
+                prefs.put(PREF_REMEMBER_USER, username);
+            } else {
+                prefs.remove(PREF_REMEMBER_USER);
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     /**
@@ -425,6 +448,7 @@ public class LoginFrame extends JFrame {
         if (regUser != null && !regUser.isEmpty()) {
             txtUsername.setText(regUser);
             txtUsername.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
+            txtPassword.setText("");
             txtPassword.requestFocus();
             lblError.setForeground(UserUITheme.COLOR_STATUS_ONLINE);
             lblError.setText("✓ Tài khoản " + regUser + " đã sẵn sàng. Vui lòng nhập mật khẩu để đăng nhập!");
@@ -435,54 +459,39 @@ public class LoginFrame extends JFrame {
      * Mở ForgotPasswordDialog
      */
     private void openForgotPasswordDialog() {
-        String currentInput = txtUsername.getText().trim();
-        String placeholder = "Nhập tên đăng nhập hoặc email...";
-        if (currentInput.equals(placeholder)) {
-            currentInput = "";
-        }
-        ForgotPasswordDialog dialog = new ForgotPasswordDialog(this, currentInput);
-        dialog.setVisible(true);
-    }
-
-    /**
-     * Mở ProfileDialog (Cập nhật thông tin tài khoản)
-     */
-    public void openProfileDialog() {
-        String username = getUsernameInput();
-        if (username.isEmpty()) {
-            username = "nguyen_van_a";
-        }
-        ProfileDialog dialog = new ProfileDialog(this, username, "Nguyễn Văn An", username + "@gmail.com",
-                "227 Nguyễn Văn Cừ, Quận 5, TP.HCM", 15, 8, 2000, "Nam");
-        dialog.setVisible(true);
-    }
-
-    /**
-     * Mở ChangePasswordDialog (Đổi mật khẩu)
-     */
-    public void openChangePasswordDialog() {
-        String username = getUsernameInput();
-        if (username.isEmpty()) {
-            username = "nguyen_van_a";
-        }
-        ChangePasswordDialog dialog = new ChangePasswordDialog(this, username);
+        ForgotPasswordDialog dialog = new ForgotPasswordDialog(this, getUsernameInput());
         dialog.setVisible(true);
     }
 
     private String getUsernameInput() {
         String user = txtUsername.getText().trim();
-        String placeholder = "Nhập tên đăng nhập hoặc email...";
-        return user.equals(placeholder) ? "" : user;
+        return user.equals(USERNAME_PLACEHOLDER) ? "" : user;
+    }
+
+    private static final class LoginAttemptOutcome {
+        final UserAuthDAO.LoginResult authResult;
+        final String socketWarning;
+
+        LoginAttemptOutcome(UserAuthDAO.LoginResult authResult, String socketWarning) {
+            this.authResult = authResult;
+            this.socketWarning = socketWarning;
+        }
     }
 
     /**
-     * Xử lý sự kiện nhấn nút Đăng nhập
+     * Xử lý sự kiện nhấn nút Đăng nhập (U5):
+     * Xác thực DB, kiểm tra khóa tài khoản, ghi login_history & app_open_logs,
+     * giải mã PrivateKey vào UserSession, bật/kết nối Socket realtime và mở UserMainFrame.
      */
     private void processLogin() {
-        String username = getUsernameInput();
+        if (loggingIn) {
+            return;
+        }
+
+        String identifier = getUsernameInput();
         String password = new String(txtPassword.getPassword()).trim();
 
-        if (username.isEmpty()) {
+        if (identifier.isEmpty()) {
             lblError.setForeground(UserUITheme.COLOR_DANGER);
             lblError.setText("⚠️ Vui lòng nhập Tên đăng nhập hoặc Email!");
             txtUsername.requestFocus();
@@ -496,31 +505,134 @@ public class LoginFrame extends JFrame {
             return;
         }
 
-        lblError.setText(" ");
+        setLoadingState(true, "Đang xác thực tài khoản và kết nối máy chủ...");
 
-        // Hiển thị hộp thoại đăng nhập thành công & cung cấp lựa chọn mở Profile / Đổi mật khẩu
-        Object[] options = {"Vào phiên làm việc", "Xem & Sửa Hồ sơ", "Đổi mật khẩu"};
-        int choice = JOptionPane.showOptionDialog(
-                this,
-                "🎉 Đăng nhập thành công!\n\n"
-                        + "Chào mừng người dùng: @" + username + "\n"
-                        + "Bạn có thể vào phiên làm việc hoặc quản lý thông tin tài khoản ngay bây giờ.",
-                "Đăng nhập thành công",
-                JOptionPane.YES_NO_CANCEL_OPTION,
-                JOptionPane.INFORMATION_MESSAGE,
-                null,
-                options,
-                options[0]
-        );
+        SwingWorker<LoginAttemptOutcome, Void> worker = new SwingWorker<>() {
+            @Override
+            protected LoginAttemptOutcome doInBackground() throws Exception {
+                UserAuthDAO.LoginResult authResult = userAuthDAO.authenticateAndRecordLogin(identifier, password);
+                if (!authResult.isSuccess()) {
+                    return new LoginAttemptOutcome(authResult, null);
+                }
 
-        if (choice == 1) {
-            openProfileDialog();
-        } else if (choice == 2) {
-            openChangePasswordDialog();
-        } else if (choice == 0) {
-            UserMainFrame mainFrame = new UserMainFrame(username);
-            mainFrame.setVisible(true);
-            this.dispose();
+                UserAuthDAO.UserRecord user = authResult.getUser();
+
+                // Tự khởi chạy server nhúng nếu cấu hình localhost và cổng chưa mở
+                ChatServer.ensureLocalServerRunning();
+
+                // Kết nối TCP Socket realtime
+                ChatClient chatClient = new ChatClient();
+                String socketWarning = null;
+                try {
+                    chatClient.connect(user.getId(), user.getUsername(), user.getFullName());
+                } catch (IOException ex) {
+                    socketWarning = "Đăng nhập thành công nhưng không thể kết nối tới máy chủ chat realtime ("
+                            + ConfigManager.getServerHost() + ":" + ConfigManager.getServerPort()
+                            + ").\nChi tiết: " + ex.getMessage()
+                            + "\n\nBạn vẫn có thể xem dữ liệu từ cơ sở dữ liệu; hãy kiểm tra ChatServer nếu cần nhắn tin realtime.";
+                }
+
+                UserSession.getInstance().startSession(user, authResult.getPrivateKey(), chatClient);
+                return new LoginAttemptOutcome(authResult, socketWarning);
+            }
+
+            @Override
+            protected void done() {
+                setLoadingState(false, " ");
+                try {
+                    LoginAttemptOutcome outcome = get();
+                    UserAuthDAO.LoginResult authResult = outcome.authResult;
+
+                    if (authResult.getStatus() == UserAuthDAO.LoginResult.Status.ACCOUNT_LOCKED) {
+                        lblError.setForeground(UserUITheme.COLOR_DANGER);
+                        lblError.setText("⚠️ " + authResult.getMessage());
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                authResult.getMessage(),
+                                "Tài khoản bị khóa",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                        txtPassword.setText("");
+                        return;
+                    }
+
+                    if (!authResult.isSuccess()) {
+                        lblError.setForeground(UserUITheme.COLOR_DANGER);
+                        lblError.setText("⚠️ " + authResult.getMessage());
+                        if (authResult.getStatus() == UserAuthDAO.LoginResult.Status.WRONG_PASSWORD) {
+                            txtPassword.selectAll();
+                            txtPassword.requestFocus();
+                        } else {
+                            txtUsername.selectAll();
+                            txtUsername.requestFocus();
+                        }
+                        return;
+                    }
+
+                    UserAuthDAO.UserRecord user = authResult.getUser();
+                    saveRememberedUsername(user.getUsername());
+
+                    if (outcome.socketWarning != null) {
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                outcome.socketWarning,
+                                "Cảnh báo kết nối Realtime",
+                                JOptionPane.WARNING_MESSAGE
+                        );
+                    }
+
+                    UserMainFrame mainFrame = new UserMainFrame(user.getUsername(), user.getFullName());
+                    mainFrame.setVisible(true);
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    lblError.setForeground(UserUITheme.COLOR_DANGER);
+                    lblError.setText("⚠️ Quá trình đăng nhập bị gián đoạn.");
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String detail = (cause != null && cause.getMessage() != null)
+                            ? cause.getMessage()
+                            : "Không thể đăng nhập vào hệ thống.";
+                    lblError.setForeground(UserUITheme.COLOR_DANGER);
+                    if (cause instanceof SQLException) {
+                        lblError.setText("⚠️ Không thể kết nối cơ sở dữ liệu PostgreSQL.");
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                "Lỗi kết nối cơ sở dữ liệu PostgreSQL:\n" + detail
+                                        + "\n\nVui lòng kiểm tra dịch vụ PostgreSQL và thông tin trong config.properties.",
+                                "Lỗi kết nối CSDL",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    } else {
+                        lblError.setText("⚠️ " + detail);
+                        JOptionPane.showMessageDialog(
+                                LoginFrame.this,
+                                "Đã xảy ra lỗi khi đăng nhập:\n" + detail,
+                                "Lỗi đăng nhập",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    }
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void setLoadingState(boolean loading, String statusText) {
+        loggingIn = loading;
+        btnLogin.setEnabled(!loading);
+        btnRegister.setEnabled(!loading);
+        btnForgotPassword.setEnabled(!loading);
+        txtUsername.setEnabled(!loading);
+        txtPassword.setEnabled(!loading);
+        btnLogin.setText(loading ? "Đang đăng nhập..." : "Đăng nhập");
+        setCursor(Cursor.getPredefinedCursor(loading ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        if (loading) {
+            lblError.setForeground(UserUITheme.COLOR_PRIMARY);
+            lblError.setText(statusText);
+        } else {
+            lblError.setForeground(UserUITheme.COLOR_DANGER);
+            lblError.setText(statusText);
         }
     }
 

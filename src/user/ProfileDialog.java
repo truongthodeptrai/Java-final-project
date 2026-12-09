@@ -1,10 +1,15 @@
 package user;
 
+import user.dao.UserAuthDAO;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
+import java.sql.SQLException;
 import java.time.LocalDate;
+import java.util.concurrent.ExecutionException;
 import java.util.regex.Pattern;
 
 /**
@@ -28,11 +33,16 @@ public class ProfileDialog extends JDialog {
     private ButtonGroup btgGender;
 
     private JLabel lblError;
+    private JLabel lblHeaderName;
+    private JLabel lblHeaderUserTag;
+    private JPanel avatarCircle;
     private JButton btnSave;
     private JButton btnChangePassword;
     private JButton btnClose;
 
     private final Frame parentFrame;
+    private final UserAuthDAO userAuthDAO = new UserAuthDAO();
+    private long targetUserId = -1L;
     private String currentUsername;
     private String currentFullName;
     private String currentEmail;
@@ -42,26 +52,55 @@ public class ProfileDialog extends JDialog {
     private int currentDobYear;
     private String currentGender;
     private boolean isSaved = false;
+    private boolean busy = false;
 
     private static final Pattern EMAIL_PATTERN = Pattern.compile(
             "^[a-zA-Z0-9_+&*-]+(?:\\.[a-zA-Z0-9_+&*-]+)*@(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,7}$"
     );
 
     public ProfileDialog() {
-        this(null, "nguyen_van_a", "Nguyễn Văn An", "nguyenvana@gmail.com", "227 Nguyễn Văn Cừ, Quận 5, TP.HCM", 15, 8, 2000, "Nam");
+        this(null);
     }
 
     public ProfileDialog(Frame parent) {
-        this(parent, "nguyen_van_a", "Nguyễn Văn An", "nguyenvana@gmail.com", "227 Nguyễn Văn Cừ, Quận 5, TP.HCM", 15, 8, 2000, "Nam");
+        super(parent, "Hồ sơ cá nhân - ChatConnect", true);
+        this.parentFrame = parent;
+
+        UserAuthDAO.UserRecord sessionUser = UserSession.getInstance().getCurrentUser();
+        if (sessionUser != null) {
+            this.targetUserId = sessionUser.getId();
+            applyRecordToFields(sessionUser);
+        } else {
+            this.currentUsername = "";
+            this.currentFullName = "";
+            this.currentEmail = "";
+            this.currentAddress = "";
+            this.currentDobDay = 1;
+            this.currentDobMonth = 1;
+            this.currentDobYear = 2000;
+            this.currentGender = "Nam";
+        }
+
+        initComponents();
+        if (this.targetUserId > 0) {
+            loadProfileFromDatabase();
+        }
     }
 
     public ProfileDialog(Frame parent, String username, String fullName, String email, String address,
                          int dobDay, int dobMonth, int dobYear, String gender) {
         super(parent, "Hồ sơ cá nhân - ChatConnect", true);
         this.parentFrame = parent;
-        this.currentUsername = (username != null && !username.isEmpty()) ? username : "user";
-        this.currentFullName = (fullName != null && !fullName.isEmpty()) ? fullName : "Nguyễn Văn An";
-        this.currentEmail = (email != null && !email.isEmpty()) ? email : "user@gmail.com";
+
+        UserAuthDAO.UserRecord sessionUser = UserSession.getInstance().getCurrentUser();
+        if (sessionUser != null && (username == null || username.isBlank()
+                || sessionUser.getUsername().equalsIgnoreCase(username.trim()))) {
+            this.targetUserId = sessionUser.getId();
+        }
+
+        this.currentUsername = (username != null && !username.isEmpty()) ? username : "";
+        this.currentFullName = (fullName != null) ? fullName : "";
+        this.currentEmail = (email != null) ? email : "";
         this.currentAddress = (address != null) ? address : "";
         this.currentDobDay = (dobDay >= 1 && dobDay <= 31) ? dobDay : 1;
         this.currentDobMonth = (dobMonth >= 1 && dobMonth <= 12) ? dobMonth : 1;
@@ -69,6 +108,103 @@ public class ProfileDialog extends JDialog {
         this.currentGender = (gender != null && !gender.isEmpty()) ? gender : "Nam";
 
         initComponents();
+        if (this.targetUserId > 0 || (this.currentUsername != null && !this.currentUsername.isBlank())) {
+            loadProfileFromDatabase();
+        }
+    }
+
+    private void applyRecordToFields(UserAuthDAO.UserRecord record) {
+        this.targetUserId = record.getId();
+        this.currentUsername = record.getUsername() != null ? record.getUsername() : "";
+        this.currentFullName = record.getFullName() != null ? record.getFullName() : "";
+        this.currentEmail = record.getEmail() != null ? record.getEmail() : "";
+        this.currentAddress = record.getAddress() != null ? record.getAddress() : "";
+        LocalDate dob = record.getDateOfBirth();
+        if (dob != null) {
+            this.currentDobDay = dob.getDayOfMonth();
+            this.currentDobMonth = dob.getMonthValue();
+            this.currentDobYear = dob.getYear();
+        } else {
+            this.currentDobDay = 1;
+            this.currentDobMonth = 1;
+            this.currentDobYear = 2000;
+        }
+        this.currentGender = record.getDisplayGender();
+    }
+
+    private void syncUiFromFields() {
+        txtUsername.setText(currentUsername);
+        txtFullName.setText(currentFullName);
+        txtEmail.setText(currentEmail);
+        txtAddress.setText(currentAddress);
+        cboDay.setSelectedItem(currentDobDay);
+        cboMonth.setSelectedItem(currentDobMonth);
+        cboYear.setSelectedItem(currentDobYear);
+
+        if ("Nam".equalsIgnoreCase(currentGender)) {
+            rdoMale.setSelected(true);
+        } else if ("Nữ".equalsIgnoreCase(currentGender)) {
+            rdoFemale.setSelected(true);
+        } else {
+            rdoOther.setSelected(true);
+        }
+
+        if (lblHeaderName != null) {
+            lblHeaderName.setText(currentFullName.isEmpty() ? "Hồ sơ cá nhân" : currentFullName);
+        }
+        if (lblHeaderUserTag != null) {
+            lblHeaderUserTag.setText(currentUsername.isEmpty() ? "" : "@" + currentUsername);
+        }
+        if (avatarCircle != null) {
+            avatarCircle.repaint();
+        }
+    }
+
+    private void loadProfileFromDatabase() {
+        setBusyState(true, "Đang tải thông tin tài khoản từ cơ sở dữ liệu...", "Lưu thay đổi");
+
+        final long userIdToLoad = this.targetUserId;
+        final String usernameToLoad = this.currentUsername;
+
+        SwingWorker<UserAuthDAO.UserRecord, Void> worker = new SwingWorker<>() {
+            @Override
+            protected UserAuthDAO.UserRecord doInBackground() throws Exception {
+                if (userIdToLoad > 0) {
+                    return userAuthDAO.findById(userIdToLoad);
+                }
+                if (usernameToLoad != null && !usernameToLoad.isBlank()) {
+                    return userAuthDAO.findByUsernameOrEmail(usernameToLoad);
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                setBusyState(false, " ", "Lưu thay đổi");
+                try {
+                    UserAuthDAO.UserRecord fresh = get();
+                    if (fresh != null) {
+                        applyRecordToFields(fresh);
+                        syncUiFromFields();
+                        if (UserSession.getInstance().isLoggedIn()
+                                && UserSession.getInstance().getCurrentUserId() == fresh.getId()) {
+                            UserSession.getInstance().setCurrentUser(fresh);
+                        }
+                    } else if (userIdToLoad > 0) {
+                        showError("Không tìm thấy thông tin tài khoản trong cơ sở dữ liệu.");
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String msg = (cause != null && cause.getMessage() != null)
+                            ? cause.getMessage()
+                            : "Không thể tải hồ sơ từ cơ sở dữ liệu.";
+                    showError("Không tải được dữ liệu mới nhất: " + msg);
+                }
+            }
+        };
+        worker.execute();
     }
 
     private void initComponents() {
@@ -261,7 +397,7 @@ public class ProfileDialog extends JDialog {
         userBox.setOpaque(false);
 
         // Avatar circle
-        JPanel avatarCircle = new JPanel() {
+        avatarCircle = new JPanel() {
             @Override
             protected void paintComponent(Graphics g) {
                 super.paintComponent(g);
@@ -292,22 +428,22 @@ public class ProfileDialog extends JDialog {
         details.setLayout(new BoxLayout(details, BoxLayout.Y_AXIS));
         details.setOpaque(false);
 
-        JLabel nameLabel = new JLabel(currentFullName);
-        nameLabel.setFont(UserUITheme.FONT_TITLE_MEDIUM);
-        nameLabel.setForeground(Color.WHITE);
+        lblHeaderName = new JLabel(currentFullName.isEmpty() ? "Hồ sơ cá nhân" : currentFullName);
+        lblHeaderName.setFont(UserUITheme.FONT_TITLE_MEDIUM);
+        lblHeaderName.setForeground(Color.WHITE);
 
         JPanel subRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 2));
         subRow.setOpaque(false);
 
-        JLabel userTag = new JLabel("@" + currentUsername);
-        userTag.setFont(UserUITheme.FONT_SMALL);
-        userTag.setForeground(new Color(195, 210, 230));
-        subRow.add(userTag);
+        lblHeaderUserTag = new JLabel(currentUsername.isEmpty() ? "" : "@" + currentUsername);
+        lblHeaderUserTag.setFont(UserUITheme.FONT_SMALL);
+        lblHeaderUserTag.setForeground(new Color(195, 210, 230));
+        subRow.add(lblHeaderUserTag);
 
-        JPanel onlineBadge = UserUITheme.createStatusBadge(true);
+        JPanel onlineBadge = UserUITheme.createStatusBadge(UserSession.getInstance().isSocketConnected());
         subRow.add(onlineBadge);
 
-        details.add(nameLabel);
+        details.add(lblHeaderName);
         details.add(subRow);
         userBox.add(details);
 
@@ -358,6 +494,14 @@ public class ProfileDialog extends JDialog {
     }
 
     private void processSaveProfile() {
+        if (busy) {
+            return;
+        }
+        if (targetUserId <= 0) {
+            showError("Chưa xác định được tài khoản đang đăng nhập để cập nhật!");
+            return;
+        }
+
         String fullName = txtFullName.getText().trim();
         String email = txtEmail.getText().trim();
         String address = txtAddress.getText().trim();
@@ -367,16 +511,25 @@ public class ProfileDialog extends JDialog {
             txtFullName.requestFocus();
             return;
         }
+        if (fullName.length() > 100) {
+            showError("Họ và tên không được vượt quá 100 ký tự!");
+            txtFullName.requestFocus();
+            return;
+        }
 
         if (email.isEmpty()) {
             showError("Vui lòng nhập địa chỉ Email!");
             txtEmail.requestFocus();
             return;
         }
-
-        if (!EMAIL_PATTERN.matcher(email).matches()) {
+        if (email.length() > 255 || !EMAIL_PATTERN.matcher(email).matches()) {
             showError("Địa chỉ Email không đúng định dạng!");
             txtEmail.requestFocus();
+            return;
+        }
+        if (address.length() > 255) {
+            showError("Địa chỉ không được vượt quá 255 ký tự!");
+            txtAddress.requestFocus();
             return;
         }
 
@@ -396,34 +549,91 @@ public class ProfileDialog extends JDialog {
             return;
         }
 
-        lblError.setText(" ");
+        String selectedGender = rdoMale.isSelected() ? "Nam" : (rdoFemale.isSelected() ? "Nữ" : "Khác");
+        setBusyState(true, "Đang lưu thay đổi vào cơ sở dữ liệu...", "Đang lưu...");
 
-        // Cập nhật giá trị
-        this.currentFullName = fullName;
-        this.currentEmail = email;
-        this.currentAddress = address;
-        this.currentDobDay = day;
-        this.currentDobMonth = month;
-        this.currentDobYear = year;
-        this.currentGender = rdoMale.isSelected() ? "Nam" : (rdoFemale.isSelected() ? "Nữ" : "Khác");
-        this.isSaved = true;
+        SwingWorker<UserAuthDAO.UserRecord, Void> worker = new SwingWorker<>() {
+            @Override
+            protected UserAuthDAO.UserRecord doInBackground() throws Exception {
+                return userAuthDAO.updateProfile(targetUserId, fullName, email, address, dob, selectedGender);
+            }
 
-        JOptionPane.showMessageDialog(
-                this,
-                "Cập nhật thông tin tài khoản thành công!\n\n"
-                        + "• Họ và tên: " + currentFullName + "\n"
-                        + "• Email: " + currentEmail + "\n"
-                        + "• Ngày sinh: " + String.format("%02d/%02d/%d", day, month, year) + "\n"
-                        + "• Giới tính: " + currentGender + "\n"
-                        + "• Địa chỉ: " + currentAddress,
-                "Thông báo",
-                JOptionPane.INFORMATION_MESSAGE
-        );
+            @Override
+            protected void done() {
+                setBusyState(false, " ", "Lưu thay đổi");
+                try {
+                    UserAuthDAO.UserRecord updated = get();
+                    if (updated != null) {
+                        applyRecordToFields(updated);
+                        syncUiFromFields();
+                        if (UserSession.getInstance().isLoggedIn()
+                                && UserSession.getInstance().getCurrentUserId() == updated.getId()) {
+                            UserSession.getInstance().setCurrentUser(updated);
+                        }
+                    }
+                    isSaved = true;
 
-        dispose();
+                    JOptionPane.showMessageDialog(
+                            ProfileDialog.this,
+                            "Cập nhật thông tin tài khoản thành công!\n\n"
+                                    + "• Họ và tên: " + currentFullName + "\n"
+                                    + "• Email: " + currentEmail + "\n"
+                                    + "• Ngày sinh: " + String.format("%02d/%02d/%d", currentDobDay, currentDobMonth, currentDobYear) + "\n"
+                                    + "• Giới tính: " + currentGender + "\n"
+                                    + "• Địa chỉ: " + (currentAddress.isEmpty() ? "(Chưa cập nhật)" : currentAddress),
+                            "Cập nhật thành công",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    showError("Quá trình cập nhật bị gián đoạn.");
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    if (cause instanceof IllegalArgumentException) {
+                        showError(cause.getMessage());
+                        if (cause.getMessage() != null && cause.getMessage().toLowerCase().contains("email")) {
+                            txtEmail.requestFocus();
+                        }
+                    } else if (cause instanceof SQLException) {
+                        showError("Lỗi kết nối cơ sở dữ liệu PostgreSQL.");
+                        JOptionPane.showMessageDialog(
+                                ProfileDialog.this,
+                                "Không thể lưu hồ sơ vào PostgreSQL:\n" + cause.getMessage(),
+                                "Lỗi cơ sở dữ liệu",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    } else {
+                        String msg = cause != null && cause.getMessage() != null
+                                ? cause.getMessage()
+                                : "Không thể cập nhật thông tin tài khoản.";
+                        showError(msg);
+                    }
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void setBusyState(boolean isBusy, String statusMessage, String saveButtonText) {
+        this.busy = isBusy;
+        if (btnSave != null) {
+            btnSave.setEnabled(!isBusy);
+            btnSave.setText(saveButtonText);
+        }
+        if (btnChangePassword != null) {
+            btnChangePassword.setEnabled(!isBusy);
+        }
+        setCursor(Cursor.getPredefinedCursor(isBusy ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        if (lblError != null) {
+            lblError.setForeground(isBusy ? UserUITheme.COLOR_PRIMARY : UserUITheme.COLOR_DANGER);
+            lblError.setText(statusMessage);
+        }
     }
 
     private void showError(String msg) {
+        lblError.setForeground(UserUITheme.COLOR_DANGER);
         lblError.setText("⚠️ " + msg);
     }
 

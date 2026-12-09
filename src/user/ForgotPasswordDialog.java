@@ -1,12 +1,15 @@
 package user;
 
+import jakarta.mail.MessagingException;
+import user.dao.UserAuthDAO;
+
 import javax.swing.*;
-import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
-import java.security.SecureRandom;
+import java.sql.SQLException;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Hộp thoại Khôi phục mật khẩu (ForgotPasswordDialog)
@@ -14,14 +17,15 @@ import java.security.SecureRandom;
  */
 public class ForgotPasswordDialog extends JDialog {
 
+    private static final String IDENTIFIER_PLACEHOLDER = "Nhập tên đăng nhập hoặc địa chỉ email...";
+
     private JTextField txtIdentifier;
     private JLabel lblError;
     private JButton btnSubmit;
     private JButton btnCancel;
     private final Frame parentFrame;
-
-    private static final String CHAR_POOL = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789@#%*";
-    private static final SecureRandom RANDOM = new SecureRandom();
+    private final UserAuthDAO userAuthDAO = new UserAuthDAO();
+    private boolean submitting = false;
 
     public ForgotPasswordDialog() {
         this(null, "");
@@ -69,7 +73,7 @@ public class ForgotPasswordDialog extends JDialog {
         formCard.add(Box.createVerticalStrut(8));
 
         // Text field nhập username/email
-        txtIdentifier = UserUITheme.createTextField("Nhập tên đăng nhập hoặc địa chỉ email...");
+        txtIdentifier = UserUITheme.createTextField(IDENTIFIER_PLACEHOLDER);
         txtIdentifier.setMaximumSize(new Dimension(Integer.MAX_VALUE, 40));
         txtIdentifier.setPreferredSize(new Dimension(420, 40));
         txtIdentifier.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -171,51 +175,121 @@ public class ForgotPasswordDialog extends JDialog {
     }
 
     private void processResetPassword() {
+        if (submitting) {
+            return;
+        }
+
         String input = txtIdentifier.getText().trim();
-        String placeholder = "Nhập tên đăng nhập hoặc địa chỉ email...";
-        if (input.isEmpty() || input.equals(placeholder)) {
-            lblError.setText("Vui lòng nhập tên đăng nhập hoặc địa chỉ email!");
+        if (input.isEmpty() || input.equals(IDENTIFIER_PLACEHOLDER)) {
+            lblError.setForeground(UserUITheme.COLOR_DANGER);
+            lblError.setText("⚠️ Vui lòng nhập tên đăng nhập hoặc địa chỉ email!");
             txtIdentifier.requestFocus();
             return;
         }
 
-        lblError.setText(" ");
+        setLoadingState(true, "Đang tạo mật khẩu mới và gửi email qua SMTP...");
 
-        // Tạo mật khẩu ngẫu nhiên an toàn (8 ký tự)
-        String randomPassword = generateRandomPassword(8);
+        SwingWorker<UserAuthDAO.UserRecord, Void> worker = new SwingWorker<>() {
+            @Override
+            protected UserAuthDAO.UserRecord doInBackground() throws Exception {
+                return userAuthDAO.resetPasswordAndSendEmail(input);
+            }
 
-        // Giả lập xác định email đích
-        String targetEmail;
-        if (input.contains("@")) {
-            targetEmail = input;
-        } else {
-            targetEmail = input.toLowerCase() + "@example.com";
-        }
+            @Override
+            protected void done() {
+                setLoadingState(false, " ");
+                try {
+                    UserAuthDAO.UserRecord updatedUser = get();
+                    String dialogMessage = "Mật khẩu ngẫu nhiên mới đã được khởi tạo và gửi tới email của bạn!\n\n"
+                            + "Thông tin khôi phục:\n"
+                            + "• Tài khoản: @" + updatedUser.getUsername() + "\n"
+                            + "• Email nhận mật khẩu: " + maskEmail(updatedUser.getEmail()) + "\n\n"
+                            + "Vui lòng kiểm tra hộp thư (bao gồm cả mục Spam) để đăng nhập và đổi mật khẩu mới.";
 
-        // Hiển thị hộp thoại thông báo theo đúng đặc tả yêu cầu
-        String dialogMessage = "Mật khẩu ngẫu nhiên đã được gửi tới email của bạn\n\n"
-                + "Thông tin khôi phục:\n"
-                + "• Tài khoản: " + input + "\n"
-                + "• Địa chỉ email nhận: " + targetEmail + "\n"
-                + "• Mật khẩu tạm thời: " + randomPassword + "\n\n"
-                + "Vui lòng kiểm tra hộp thư (bao gồm cả mục Spam) để đăng nhập!";
-
-        JOptionPane.showMessageDialog(
-                this,
-                dialogMessage,
-                "Khôi phục mật khẩu thành công",
-                JOptionPane.INFORMATION_MESSAGE
-        );
-
-        dispose();
+                    JOptionPane.showMessageDialog(
+                            ForgotPasswordDialog.this,
+                            dialogMessage,
+                            "Khôi phục mật khẩu thành công",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    lblError.setForeground(UserUITheme.COLOR_DANGER);
+                    lblError.setText("⚠️ Quá trình khôi phục mật khẩu bị gián đoạn.");
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    lblError.setForeground(UserUITheme.COLOR_DANGER);
+                    if (cause instanceof IllegalArgumentException) {
+                        lblError.setText("⚠️ " + cause.getMessage());
+                        txtIdentifier.requestFocus();
+                    } else if (cause instanceof IllegalStateException) {
+                        lblError.setText("⚠️ Chưa cấu hình SMTP Email trong config.properties.");
+                        JOptionPane.showMessageDialog(
+                                ForgotPasswordDialog.this,
+                                cause.getMessage()
+                                        + "\n\nVui lòng điền mail.host, mail.port, mail.user và mail.password (Gmail App Password) trong config.properties.",
+                                "Chưa cấu hình Email SMTP",
+                                JOptionPane.WARNING_MESSAGE
+                        );
+                    } else if (cause instanceof MessagingException) {
+                        lblError.setText("⚠️ Không thể gửi email qua máy chủ SMTP.");
+                        JOptionPane.showMessageDialog(
+                                ForgotPasswordDialog.this,
+                                "Gửi email thất bại qua SMTP (mật khẩu cũ của bạn vẫn được giữ nguyên):\n"
+                                        + cause.getMessage()
+                                        + "\n\nVui lòng kiểm tra kết nối mạng và cấu hình mail.* trong config.properties.",
+                                "Lỗi gửi Email SMTP",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    } else if (cause instanceof SQLException) {
+                        lblError.setText("⚠️ Không thể kết nối cơ sở dữ liệu PostgreSQL.");
+                        JOptionPane.showMessageDialog(
+                                ForgotPasswordDialog.this,
+                                "Lỗi cơ sở dữ liệu PostgreSQL:\n" + cause.getMessage(),
+                                "Lỗi cơ sở dữ liệu",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    } else {
+                        String msg = cause != null && cause.getMessage() != null
+                                ? cause.getMessage()
+                                : "Không thể khôi phục mật khẩu.";
+                        lblError.setText("⚠️ " + msg);
+                        JOptionPane.showMessageDialog(
+                                ForgotPasswordDialog.this,
+                                "Không thể khôi phục mật khẩu:\n" + msg,
+                                "Lỗi khôi phục mật khẩu",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    }
+                }
+            }
+        };
+        worker.execute();
     }
 
-    private String generateRandomPassword(int length) {
-        StringBuilder sb = new StringBuilder(length);
-        for (int i = 0; i < length; i++) {
-            sb.append(CHAR_POOL.charAt(RANDOM.nextInt(CHAR_POOL.length())));
+    private void setLoadingState(boolean loading, String statusMessage) {
+        submitting = loading;
+        btnSubmit.setEnabled(!loading);
+        btnCancel.setEnabled(!loading);
+        txtIdentifier.setEnabled(!loading);
+        btnSubmit.setText(loading ? "Đang gửi email..." : "Gửi mật khẩu mới");
+        setCursor(Cursor.getPredefinedCursor(loading ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        lblError.setForeground(loading ? UserUITheme.COLOR_PRIMARY : UserUITheme.COLOR_DANGER);
+        lblError.setText(statusMessage);
+    }
+
+    private static String maskEmail(String email) {
+        if (email == null || !email.contains("@")) {
+            return email != null ? email : "";
         }
-        return sb.toString();
+        int at = email.indexOf('@');
+        String local = email.substring(0, at);
+        String domain = email.substring(at);
+        if (local.length() <= 2) {
+            return local.charAt(0) + "***" + domain;
+        }
+        return local.substring(0, 2) + "***" + local.charAt(local.length() - 1) + domain;
     }
 
     public static void main(String[] args) {
