@@ -53,6 +53,9 @@ public class UserSidebar extends JPanel {
         void onChangePassword();
         void onLogout();
         void onCreateGroupRequested();
+        default void onCreateGroupWithUserRequested(String username, String fullName) {
+            onCreateGroupRequested();
+        }
         void onGlobalSearchRequested();
     }
 
@@ -328,10 +331,10 @@ public class UserSidebar extends JPanel {
                 new EmptyBorder(6, 6, 6, 6)
         ));
 
-        tabButtons.add(new TabButton(0, "Chats", "Đoạn chat gần đây", "3"));
+        tabButtons.add(new TabButton(0, "Chats", "Đoạn chat gần đây", null));
         tabButtons.add(new TabButton(1, "Bạn bè", "Danh sách bạn bè", null));
-        tabButtons.add(new TabButton(2, "Online", "Bạn bè đang trực tuyến", "3"));
-        tabButtons.add(new TabButton(3, "Lời mời", "Lời mời kết bạn", "3"));
+        tabButtons.add(new TabButton(2, "Online", "Bạn bè đang trực tuyến", null));
+        tabButtons.add(new TabButton(3, "Lời mời", "Lời mời kết bạn", null));
         tabButtons.add(new TabButton(4, "Tìm kiếm", "Tìm kiếm người dùng", null));
 
         for (TabButton tb : tabButtons) {
@@ -350,23 +353,117 @@ public class UserSidebar extends JPanel {
     }
 
     /**
-     * Bắt đầu cuộc trò chuyện với bạn bè: chuyển sang tab Chat, nạp hội thoại và mở
+     * Bắt đầu cuộc trò chuyện 1-1 với bạn bè: chuyển sang tab Chat, nạp/chọn hội thoại và mở ngay.
      */
     public void startChatWithFriend(ChatDataModels.Friend friend) {
-        String convId = "chat_friend_" + friend.getUsername();
-        ChatDataModels.Conversation existing = chatsPanel.getConversation(convId);
+        if (friend == null) return;
+        startChatWithUser(
+                friend.getUserId(),
+                friend.getUsername(),
+                friend.getFullName(),
+                friend.getEmail(),
+                friend.getAddress(),
+                friend.isOnline()
+        );
+    }
+
+    /**
+     * Bắt đầu hoặc mở lại cuộc trò chuyện 1-1 với bất kỳ người dùng nào (U8, U9).
+     */
+    public void startChatWithUser(long userId, String username, String fullName,
+                                  String email, String address, boolean isOnline) {
+        String cleanUsername = (username != null) ? username.trim().replaceFirst("^@", "") : "";
+        String displayName = (fullName != null && !fullName.isBlank()) ? fullName.trim() : cleanUsername;
+        String convId = "chat_friend_" + cleanUsername;
+
+        ChatDataModels.Conversation existing = findDirectConversation(convId, userId, cleanUsername);
         if (existing == null) {
             existing = new ChatDataModels.Conversation(
-                    convId, friend.getFullName(), "@" + friend.getUsername(),
-                    "Bắt đầu trò chuyện mới", "Vừa xong", 0, false, friend.isOnline(), false
+                    convId,
+                    displayName,
+                    "@" + cleanUsername,
+                    "Bắt đầu trò chuyện mới",
+                    "Vừa xong",
+                    0,
+                    false,
+                    isOnline,
+                    false
             );
-            existing.setEmail(friend.getEmail());
+            existing.setPartnerId(userId);
+            existing.setPartnerUsername(cleanUsername);
+            existing.setEmail(email);
+            existing.setAddress(address);
             chatsPanel.addConversation(existing);
+        } else {
+            if (userId > 0) {
+                existing.setPartnerId(userId);
+            }
+            if (!cleanUsername.isEmpty()) {
+                existing.setPartnerUsername(cleanUsername);
+            }
+            if (email != null && !email.isBlank()) {
+                existing.setEmail(email);
+            }
+            if (address != null && !address.isBlank()) {
+                existing.setAddress(address);
+            }
+            existing.setOnline(isOnline);
+            chatsPanel.refreshConversationList();
         }
+
         selectTab(0);
-        chatsPanel.selectConversation(convId);
+        chatsPanel.selectConversation(existing.getId());
         if (listener != null) {
             listener.onConversationSelected(existing);
+        }
+    }
+
+    private ChatDataModels.Conversation findDirectConversation(String convId, long userId, String username) {
+        ChatDataModels.Conversation byId = chatsPanel.getConversation(convId);
+        if (byId != null) {
+            return byId;
+        }
+        for (ChatDataModels.Conversation c : chatsPanel.getAllConversations()) {
+            if (c.isGroup()) continue;
+            if (userId > 0 && c.getPartnerId() == userId) {
+                return c;
+            }
+            if (username != null && !username.isEmpty()) {
+                if (username.equalsIgnoreCase(c.getPartnerUsername())) {
+                    return c;
+                }
+                if (("@" + username).equalsIgnoreCase(c.getSubtitle())) {
+                    return c;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Tải dữ liệu thật ban đầu cho các tab Xã hội (Bạn bè, Online, Lời mời, Tìm kiếm).
+     */
+    public void loadInitialSocialData() {
+        friendsPanel.reloadFromDatabase();
+        requestsPanel.reloadFromDatabase();
+        searchPanel.executeSearch();
+    }
+
+    /**
+     * Cập nhật huy hiệu số lượng trên Tab Online (index 2).
+     */
+    public void updateOnlineBadge(int count) {
+        if (tabButtons.size() > 2) {
+            tabButtons.get(2).setBadgeText(count > 0 ? String.valueOf(count) : null);
+        }
+    }
+
+    /**
+     * Cập nhật huy hiệu số lượng trên Tab Lời mời (index 3).
+     */
+    public void updateRequestsBadge(int count) {
+        if (tabButtons.size() > 3) {
+            tabButtons.get(3).setBadgeText(count > 0 ? String.valueOf(count) : null);
         }
     }
 
@@ -382,13 +479,19 @@ public class UserSidebar extends JPanel {
         }
     }
 
+    public void notifyCreateGroupWithUserRequested(String username, String fullName) {
+        if (listener != null) {
+            listener.onCreateGroupWithUserRequested(username, fullName);
+        }
+    }
+
     // =========================================================================
     // NÚT CHUYỂN TAB TÙY BIẾN VỚI ICON VECTOR VÀ HIỆU ỨNG HOVER
     // =========================================================================
     private class TabButton extends JPanel {
         private final int index;
         private final String labelText;
-        private final String badgeText;
+        private String badgeText;
         private boolean isActive = false;
         private boolean isHovered = false;
 
@@ -424,6 +527,11 @@ public class UserSidebar extends JPanel {
 
         public void setActive(boolean active) {
             this.isActive = active;
+            repaint();
+        }
+
+        public void setBadgeText(String badgeText) {
+            this.badgeText = badgeText;
             repaint();
         }
 

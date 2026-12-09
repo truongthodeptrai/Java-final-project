@@ -1,5 +1,11 @@
 package user;
 
+import server.SocketProtocol;
+import user.dao.SocialDAO;
+import user.dao.SpamReportDAO;
+import user.service.ChatClient;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
@@ -8,14 +14,18 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
 
 /**
- * Hộp thoại Báo cáo Spam & Vi phạm (SpamReportDialog)
- * Cho phép người dùng:
- * - Chọn lý do báo cáo vi phạm (Spam, Lừa đảo, Quấy rối, Giả mạo, Lý do khác)
- * - Nhập mô tả chi tiết bằng chứng vi phạm
- * - Tùy chọn đồng thời chặn người dùng
- * - Tùy chọn gửi kèm bằng chứng lịch sử tin nhắn gần nhất tới Admin
+ * Hộp thoại Báo cáo Spam & Vi phạm (SpamReportDialog — U10).
+ *
+ * <p>Cho phép người dùng:
+ * <ul>
+ *   <li>Chọn phân loại lý do vi phạm ({@code category}) và nhập mô tả chi tiết ({@code reason}).</li>
+ *   <li>Tùy chọn đính kèm các tin nhắn gần nhất làm bằng chứng ({@code evidence}).</li>
+ *   <li>Tùy chọn đồng thời chặn người dùng bị báo cáo (xóa {@code friendships}, {@code friend_requests} 2 chiều và lưu {@code blocked_users}).</li>
+ *   <li>Lưu thật vào bảng {@code spam_reports} trong PostgreSQL qua {@link SpamReportDAO} để Admin xử lý.</li>
+ * </ul>
  */
 public class SpamReportDialog extends JDialog {
 
@@ -26,15 +36,21 @@ public class SpamReportDialog extends JDialog {
     private final ChatDataModels.Conversation targetConversation;
     private final String reporterUsername;
     private final OnSpamReportSubmittedListener listener;
+    private final SpamReportDAO spamReportDAO = new SpamReportDAO();
+    private final SocialDAO socialDAO = new SocialDAO();
 
     private final List<JRadioButton> reasonRadios = new ArrayList<>();
     private final ButtonGroup reasonGroup = new ButtonGroup();
+    private JComboBox<GroupMemberOption> cboGroupMemberTarget;
     private JTextArea txtDescription;
     private JCheckBox chkBlock;
     private JCheckBox chkAttachEvidence;
     private JButton btnSubmit;
     private JButton btnCancel;
     private JLabel lblError;
+    private boolean submitting = false;
+
+    private static final int MAX_LOCAL_EVIDENCE_MESSAGES = 10;
 
     private static final String[] SPAM_REASONS = {
             "Spam tin nhắn / Quảng cáo rác không mong muốn",
@@ -44,20 +60,49 @@ public class SpamReportDialog extends JDialog {
             "Lý do khác..."
     };
 
+    private static class GroupMemberOption {
+        private final String username;
+        private final String displayName;
+
+        GroupMemberOption(String username, String displayName) {
+            this.username = username;
+            this.displayName = displayName;
+        }
+
+        @Override
+        public String toString() {
+            return displayName + " (@" + username + ")";
+        }
+    }
+
+    private static class ReportSubmissionOutcome {
+        private final SpamReportDAO.SubmitResult dbResult;
+        private final ChatDataModels.SpamReport uiReport;
+
+        ReportSubmissionOutcome(SpamReportDAO.SubmitResult dbResult, ChatDataModels.SpamReport uiReport) {
+            this.dbResult = dbResult;
+            this.uiReport = uiReport;
+        }
+    }
+
     public SpamReportDialog(Window parent,
                             ChatDataModels.Conversation targetConversation,
                             String reporterUsername,
                             OnSpamReportSubmittedListener listener) {
         super(parent, "Báo cáo vi phạm / Spam", ModalityType.APPLICATION_MODAL);
         this.targetConversation = targetConversation;
-        this.reporterUsername = (reporterUsername != null) ? reporterUsername : "nguyen_van_a";
+        String sessionUsername = UserSession.getInstance().getCurrentUsername();
+        this.reporterUsername = (reporterUsername != null && !reporterUsername.isBlank())
+                ? reporterUsername.trim()
+                : (sessionUsername != null ? sessionUsername : "user");
         this.listener = listener;
 
         initComponents();
     }
 
     private void initComponents() {
-        setSize(500, 640);
+        boolean isGroup = targetConversation != null && targetConversation.isGroup();
+        setSize(500, isGroup ? 690 : 640);
         setResizable(false);
         setLocationRelativeTo(getParent());
         setLayout(new BorderLayout());
@@ -109,7 +154,7 @@ public class SpamReportDialog extends JDialog {
         String targetTitle = (targetConversation != null) ? targetConversation.getTitle() : "Người dùng";
         AvatarComponent avt = new AvatarComponent(targetTitle, 36,
                 (targetConversation != null) ? targetConversation.getAvatarColor() : null,
-                targetConversation != null && targetConversation.isGroup(), null);
+                isGroup, null);
         targetCard.add(avt, BorderLayout.WEST);
 
         JPanel targetInfo = new JPanel(new GridLayout(2, 1, 0, 1));
@@ -119,7 +164,9 @@ public class SpamReportDialog extends JDialog {
         lblTargetName.setFont(UserUITheme.FONT_BODY_BOLD);
         lblTargetName.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
 
-        String subInfo = (targetConversation != null) ? targetConversation.getSubtitle() : "";
+        String subInfo = (targetConversation != null && targetConversation.getSubtitle() != null)
+                ? targetConversation.getSubtitle()
+                : "";
         JLabel lblTargetSub = new JLabel(subInfo.isEmpty() ? "Tài khoản người dùng" : subInfo);
         lblTargetSub.setFont(UserUITheme.FONT_SMALL);
         lblTargetSub.setForeground(UserUITheme.COLOR_TEXT_SECONDARY);
@@ -129,7 +176,30 @@ public class SpamReportDialog extends JDialog {
         targetCard.add(targetInfo, BorderLayout.CENTER);
 
         bodyPanel.add(targetCard);
-        bodyPanel.add(Box.createVerticalStrut(14));
+        bodyPanel.add(Box.createVerticalStrut(12));
+
+        // Nếu đang báo cáo trong một nhóm chat, cho phép chọn thành viên vi phạm cụ thể
+        if (isGroup) {
+            JLabel lblPickMember = new JLabel("Chọn thành viên vi phạm trong nhóm *");
+            lblPickMember.setFont(UserUITheme.FONT_BODY_BOLD);
+            lblPickMember.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
+            lblPickMember.setAlignmentX(Component.LEFT_ALIGNMENT);
+            bodyPanel.add(lblPickMember);
+            bodyPanel.add(Box.createVerticalStrut(5));
+
+            DefaultComboBoxModel<GroupMemberOption> model = new DefaultComboBoxModel<>();
+            for (ChatDataModels.GroupMember gm : targetConversation.getGroupMembers()) {
+                if (gm.getUsername() != null && !gm.getUsername().equalsIgnoreCase(reporterUsername)) {
+                    model.addElement(new GroupMemberOption(gm.getUsername(), gm.getDisplayName()));
+                }
+            }
+            cboGroupMemberTarget = new JComboBox<>(model);
+            cboGroupMemberTarget.setFont(UserUITheme.FONT_BODY);
+            cboGroupMemberTarget.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+            cboGroupMemberTarget.setAlignmentX(Component.LEFT_ALIGNMENT);
+            bodyPanel.add(cboGroupMemberTarget);
+            bodyPanel.add(Box.createVerticalStrut(10));
+        }
 
         // 2.2. Danh sách chọn lý do báo cáo
         JLabel lblReasonTitle = new JLabel("Vui lòng chọn lý do báo cáo vi phạm *");
@@ -196,7 +266,7 @@ public class SpamReportDialog extends JDialog {
         bodyPanel.add(Box.createVerticalStrut(10));
 
         // 2.4. Tùy chọn bổ trợ
-        chkBlock = new JCheckBox("Đồng thời chặn tài khoản này (Không nhận tin nhắn nữa)", true);
+        chkBlock = new JCheckBox("Đồng thời chặn tài khoản này (Hủy kết bạn & không nhận tin nhắn)", true);
         chkBlock.setFont(UserUITheme.FONT_BODY);
         chkBlock.setForeground(UserUITheme.COLOR_DANGER);
         chkBlock.setOpaque(false);
@@ -239,47 +309,233 @@ public class SpamReportDialog extends JDialog {
     }
 
     private void handleSubmitReport() {
-        String selectedReason = null;
+        if (submitting) {
+            return;
+        }
+
+        String selectedCategory = null;
         for (JRadioButton radio : reasonRadios) {
             if (radio.isSelected()) {
-                selectedReason = radio.getText();
+                selectedCategory = radio.getText();
                 break;
             }
         }
 
-        if (selectedReason == null) {
+        if (selectedCategory == null) {
             lblError.setText("⚠️ Vui lòng chọn một lý do báo cáo!");
             return;
         }
 
         String desc = txtDescription.getText().trim();
-        boolean block = chkBlock.isSelected();
-        int evidenceCount = (chkAttachEvidence.isSelected() && targetConversation != null)
-                ? targetConversation.getMessages().size() : 0;
-
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
-        String reportTime = LocalDateTime.now().format(dtf);
-
-        String targetId = (targetConversation != null) ? targetConversation.getId() : "unknown_target";
-        String targetName = (targetConversation != null) ? targetConversation.getTitle() : "Người dùng";
-
-        ChatDataModels.SpamReport report = new ChatDataModels.SpamReport(
-                targetId, targetName, reporterUsername, selectedReason, desc, block, reportTime, evidenceCount
-        );
-
-        if (listener != null) {
-            listener.onSpamReportSubmitted(report);
+        if (selectedCategory.startsWith("Lý do khác") && desc.isEmpty()) {
+            lblError.setText("⚠️ Vui lòng nhập mô tả chi tiết cho lý do báo cáo!");
+            txtDescription.requestFocus();
+            return;
         }
 
-        JOptionPane.showMessageDialog(
-                this,
-                "✓ Báo cáo vi phạm đối với \"" + targetName + "\" đã được gửi thành công!\n"
-                        + "Ban Quản Trị hệ thống sẽ tiến hành xem xét và xử lý theo quy định.\n"
-                        + (block ? "Hệ thống đã chặn tin nhắn từ tài khoản này." : ""),
-                "Đã gửi báo cáo",
-                JOptionPane.INFORMATION_MESSAGE
-        );
+        boolean isGroup = targetConversation != null && targetConversation.isGroup();
+        GroupMemberOption selectedGroupMember = null;
+        if (isGroup) {
+            selectedGroupMember = (cboGroupMemberTarget != null)
+                    ? (GroupMemberOption) cboGroupMemberTarget.getSelectedItem()
+                    : null;
+            if (selectedGroupMember == null) {
+                lblError.setText("⚠️ Không có thành viên hợp lệ nào trong nhóm để báo cáo!");
+                return;
+            }
+        }
 
-        dispose();
+        boolean block = chkBlock.isSelected();
+        boolean attachEvidence = chkAttachEvidence.isSelected();
+        String localEvidence = attachEvidence ? buildLocalEvidenceSnippet() : null;
+        int localEvidenceCount = (attachEvidence && targetConversation != null)
+                ? Math.min(targetConversation.getMessages().size(), MAX_LOCAL_EVIDENCE_MESSAGES)
+                : 0;
+
+        String finalCategory = selectedCategory;
+        String finalReason = desc.isEmpty() ? selectedCategory : desc;
+        GroupMemberOption finalGroupMember = selectedGroupMember;
+        String targetDisplayName = (finalGroupMember != null)
+                ? finalGroupMember.displayName
+                : (targetConversation != null ? targetConversation.getTitle() : "Người dùng");
+
+        setSubmittingState(true);
+
+        SwingWorker<ReportSubmissionOutcome, Void> worker = new SwingWorker<>() {
+            @Override
+            protected ReportSubmissionOutcome doInBackground() throws Exception {
+                long reporterId = UserSession.getInstance().getCurrentUserId();
+                if (reporterId <= 0 && reporterUsername != null && !reporterUsername.isBlank()) {
+                    Long resolved = socialDAO.findUserIdByUsername(reporterUsername);
+                    if (resolved != null) {
+                        reporterId = resolved;
+                    }
+                }
+                if (reporterId <= 0) {
+                    throw new IllegalStateException("Bạn chưa đăng nhập phiên hợp lệ để gửi báo cáo spam.");
+                }
+
+                long reportedUserId = resolveReportedUserId(finalGroupMember);
+                if (reportedUserId <= 0) {
+                    throw new IllegalArgumentException(
+                            "Không tìm thấy tài khoản người dùng bị báo cáo trong cơ sở dữ liệu.");
+                }
+
+                String evidenceToSave = localEvidence;
+                if (attachEvidence && (evidenceToSave == null || evidenceToSave.isBlank())) {
+                    evidenceToSave = spamReportDAO.fetchRecentDirectMessageEvidence(reporterId, reportedUserId);
+                }
+
+                SpamReportDAO.SubmitResult dbResult = spamReportDAO.submitReport(
+                        reporterId,
+                        reportedUserId,
+                        finalCategory,
+                        finalReason,
+                        evidenceToSave,
+                        block
+                );
+
+                // Nếu người dùng chọn chặn luôn -> gửi FRIEND_EVENT BLOCKED qua Socket realtime trên luồng nền
+                if (dbResult.isBlocked()) {
+                    ChatClient client = UserSession.getInstance().getChatClient();
+                    if (client != null && client.isConnected()) {
+                        client.sendFriendEvent(
+                                dbResult.getReportedUserId(),
+                                SocketProtocol.FriendAction.BLOCKED
+                        );
+                    }
+                }
+
+                DateTimeFormatter dtf = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm");
+                String reportTime = LocalDateTime.now().format(dtf);
+                String targetIdStr = String.valueOf(reportedUserId);
+
+                ChatDataModels.SpamReport uiReport = new ChatDataModels.SpamReport(
+                        targetIdStr,
+                        targetDisplayName,
+                        reporterUsername,
+                        finalCategory,
+                        finalReason,
+                        dbResult.isBlocked(),
+                        reportTime,
+                        localEvidenceCount
+                );
+
+                return new ReportSubmissionOutcome(dbResult, uiReport);
+            }
+
+            @Override
+            protected void done() {
+                setSubmittingState(false);
+                try {
+                    ReportSubmissionOutcome outcome = get();
+
+                    if (listener != null) {
+                        listener.onSpamReportSubmitted(outcome.uiReport);
+                    }
+
+                    JOptionPane.showMessageDialog(
+                            SpamReportDialog.this,
+                            "✓ Báo cáo vi phạm (#" + outcome.dbResult.getReportId() + ") đối với \""
+                                    + targetDisplayName + "\" đã được lưu thành công!\n"
+                                    + "Ban Quản Trị hệ thống sẽ tiến hành xem xét và xử lý theo quy định.\n"
+                                    + (outcome.dbResult.isBlocked()
+                                    ? "Hệ thống đã đồng thời chặn và hủy kết bạn với tài khoản này."
+                                    : ""),
+                            "Đã gửi báo cáo",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    lblError.setText("⚠️ Quá trình gửi báo cáo bị gián đoạn.");
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String detail = (cause != null && cause.getMessage() != null)
+                            ? cause.getMessage()
+                            : "Không thể lưu báo cáo vào cơ sở dữ liệu.";
+                    lblError.setText("⚠️ " + detail);
+                    JOptionPane.showMessageDialog(
+                            SpamReportDialog.this,
+                            "Không thể gửi báo cáo vi phạm:\n" + detail,
+                            "Lỗi gửi báo cáo",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private long resolveReportedUserId(GroupMemberOption selectedGroupMember) throws Exception {
+        if (selectedGroupMember != null) {
+            Long id = socialDAO.findUserIdByUsername(selectedGroupMember.username);
+            if (id != null) {
+                return id;
+            }
+            Long byName = socialDAO.findUserIdByFullName(selectedGroupMember.displayName);
+            return byName != null ? byName : -1L;
+        }
+
+        if (targetConversation == null) {
+            return -1L;
+        }
+        if (targetConversation.getPartnerId() > 0) {
+            return targetConversation.getPartnerId();
+        }
+        if (targetConversation.getPartnerUsername() != null && !targetConversation.getPartnerUsername().isBlank()) {
+            Long id = socialDAO.findUserIdByUsername(targetConversation.getPartnerUsername());
+            if (id != null) return id;
+        }
+        String subtitle = targetConversation.getSubtitle();
+        if (subtitle != null && subtitle.trim().startsWith("@")) {
+            Long id = socialDAO.findUserIdByUsername(subtitle.trim());
+            if (id != null) return id;
+        }
+        String convId = targetConversation.getId();
+        if (convId != null && convId.startsWith("chat_friend_")) {
+            String candidate = convId.substring("chat_friend_".length());
+            Long id = socialDAO.findUserIdByUsername(candidate);
+            if (id != null) return id;
+        }
+        if (targetConversation.getTitle() != null && !targetConversation.getTitle().isBlank()) {
+            Long id = socialDAO.findUserIdByFullName(targetConversation.getTitle());
+            if (id != null) return id;
+        }
+        return -1L;
+    }
+
+    private String buildLocalEvidenceSnippet() {
+        if (targetConversation == null || targetConversation.getMessages().isEmpty()) {
+            return null;
+        }
+        List<ChatDataModels.ChatMessage> msgs = targetConversation.getMessages();
+        int start = Math.max(0, msgs.size() - MAX_LOCAL_EVIDENCE_MESSAGES);
+        StringBuilder sb = new StringBuilder();
+        for (int i = start; i < msgs.size(); i++) {
+            ChatDataModels.ChatMessage m = msgs.get(i);
+            if (sb.length() > 0) {
+                sb.append('\n');
+            }
+            String time = m.getTimestamp() != null ? m.getTimestamp() : "";
+            String sender = m.getSenderName() != null ? m.getSenderName() : "User";
+            String content = m.getContent() != null ? m.getContent() : "";
+            sb.append("[").append(time).append("] ").append(sender).append(": ").append(content);
+        }
+        return sb.toString();
+    }
+
+    private void setSubmittingState(boolean busy) {
+        this.submitting = busy;
+        btnSubmit.setEnabled(!busy);
+        btnCancel.setEnabled(!busy);
+        btnSubmit.setText(busy ? "Đang gửi..." : "Gửi báo cáo vi phạm");
+        setCursor(Cursor.getPredefinedCursor(busy ? Cursor.WAIT_CURSOR : Cursor.DEFAULT_CURSOR));
+        if (busy) {
+            lblError.setForeground(UserUITheme.COLOR_PRIMARY);
+            lblError.setText("Đang lưu báo cáo vào hệ thống...");
+        } else {
+            lblError.setForeground(UserUITheme.COLOR_DANGER);
+        }
     }
 }

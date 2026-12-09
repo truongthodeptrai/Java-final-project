@@ -25,6 +25,9 @@ public class ChatDataModels {
         private Color avatarColor;
         private String email;
         private String address;
+        private long partnerId = -1L;
+        private String partnerUsername;
+        private long groupId = -1L;
         private List<ChatMessage> messages = new ArrayList<>();
         private List<String> members = new ArrayList<>();
         private List<GroupMember> groupMembers = new ArrayList<>();
@@ -80,6 +83,15 @@ public class ChatDataModels {
 
         public String getAddress() { return address; }
         public void setAddress(String address) { this.address = address; }
+
+        public long getPartnerId() { return partnerId; }
+        public void setPartnerId(long partnerId) { this.partnerId = partnerId; }
+
+        public String getPartnerUsername() { return partnerUsername; }
+        public void setPartnerUsername(String partnerUsername) { this.partnerUsername = partnerUsername; }
+
+        public long getGroupId() { return groupId; }
+        public void setGroupId(long groupId) { this.groupId = groupId; }
 
         public List<ChatMessage> getMessages() { return messages; }
         public void setMessages(List<ChatMessage> messages) { this.messages = messages; }
@@ -187,25 +199,38 @@ public class ChatDataModels {
      * Mô hình một người bạn trong danh sách bạn bè
      */
     public static class Friend {
+        private long userId = -1L;
         private String username;
         private String fullName;
         private String email;
+        private String address;
         private boolean isOnline;
         private String statusText;
         private Color avatarColor;
 
         public Friend(String username, String fullName, String email, boolean isOnline, String statusText) {
+            this(-1L, username, fullName, email, null, isOnline, statusText);
+        }
+
+        public Friend(long userId, String username, String fullName, String email, String address,
+                      boolean isOnline, String statusText) {
+            this.userId = userId;
             this.username = username;
             this.fullName = fullName;
             this.email = email;
+            this.address = address;
             this.isOnline = isOnline;
             this.statusText = statusText;
             this.avatarColor = AvatarComponent.generateColor(fullName);
         }
 
+        public long getUserId() { return userId; }
+        public void setUserId(long userId) { this.userId = userId; }
         public String getUsername() { return username; }
         public String getFullName() { return fullName; }
         public String getEmail() { return email; }
+        public String getAddress() { return address; }
+        public void setAddress(String address) { this.address = address; }
         public boolean isOnline() { return isOnline; }
         public void setOnline(boolean online) { isOnline = online; }
         public String getStatusText() { return statusText; }
@@ -217,25 +242,47 @@ public class ChatDataModels {
      * Mô hình yêu cầu kết bạn
      */
     public static class FriendRequest {
+        private long requestId = -1L;
+        private long senderId = -1L;
         private String id;
         private String username;
         private String fullName;
+        private String email;
+        private String address;
         private String timeAgo;
         private String note;
         private Color avatarColor;
 
         public FriendRequest(String id, String username, String fullName, String timeAgo, String note) {
+            this(-1L, -1L, id, username, fullName, null, null, timeAgo, note);
+        }
+
+        public FriendRequest(long requestId, long senderId, String username, String fullName,
+                             String email, String address, String timeAgo, String note) {
+            this(requestId, senderId, String.valueOf(requestId), username, fullName, email, address, timeAgo, note);
+        }
+
+        private FriendRequest(long requestId, long senderId, String id, String username, String fullName,
+                              String email, String address, String timeAgo, String note) {
+            this.requestId = requestId;
+            this.senderId = senderId;
             this.id = id;
             this.username = username;
             this.fullName = fullName;
+            this.email = email;
+            this.address = address;
             this.timeAgo = timeAgo;
             this.note = note;
             this.avatarColor = AvatarComponent.generateColor(fullName);
         }
 
+        public long getRequestId() { return requestId; }
+        public long getSenderId() { return senderId; }
         public String getId() { return id; }
         public String getUsername() { return username; }
         public String getFullName() { return fullName; }
+        public String getEmail() { return email; }
+        public String getAddress() { return address; }
         public String getTimeAgo() { return timeAgo; }
         public String getNote() { return note; }
         public Color getAvatarColor() { return avatarColor; }
@@ -245,27 +292,40 @@ public class ChatDataModels {
      * Mô hình người dùng trong tìm kiếm hệ thống
      */
     public static class SearchUser {
+        private long userId = -1L;
         private String username;
         private String fullName;
         private String email;
         private String location;
         private boolean isFriend;
         private boolean isPending;
+        private boolean isIncomingRequest;
+        private boolean isBlockedByMe;
         private boolean isOnline;
         private Color avatarColor;
 
         public SearchUser(String username, String fullName, String email, String location,
                           boolean isFriend, boolean isPending, boolean isOnline) {
+            this(-1L, username, fullName, email, location, isFriend, isPending, false, false, isOnline);
+        }
+
+        public SearchUser(long userId, String username, String fullName, String email, String location,
+                          boolean isFriend, boolean isPending, boolean isIncomingRequest,
+                          boolean isBlockedByMe, boolean isOnline) {
+            this.userId = userId;
             this.username = username;
             this.fullName = fullName;
             this.email = email;
             this.location = location;
             this.isFriend = isFriend;
             this.isPending = isPending;
+            this.isIncomingRequest = isIncomingRequest;
+            this.isBlockedByMe = isBlockedByMe;
             this.isOnline = isOnline;
             this.avatarColor = AvatarComponent.generateColor(fullName);
         }
 
+        public long getUserId() { return userId; }
         public String getUsername() { return username; }
         public String getFullName() { return fullName; }
         public String getEmail() { return email; }
@@ -274,7 +334,12 @@ public class ChatDataModels {
         public void setFriend(boolean friend) { isFriend = friend; }
         public boolean isPending() { return isPending; }
         public void setPending(boolean pending) { isPending = pending; }
+        public boolean isIncomingRequest() { return isIncomingRequest; }
+        public void setIncomingRequest(boolean incomingRequest) { isIncomingRequest = incomingRequest; }
+        public boolean isBlockedByMe() { return isBlockedByMe; }
+        public void setBlockedByMe(boolean blockedByMe) { isBlockedByMe = blockedByMe; }
         public boolean isOnline() { return isOnline; }
+        public void setOnline(boolean online) { isOnline = online; }
         public Color getAvatarColor() { return avatarColor; }
     }
 

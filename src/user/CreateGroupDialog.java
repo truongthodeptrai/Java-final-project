@@ -26,6 +26,7 @@ public class CreateGroupDialog extends JDialog {
     private JTextField txtSearchFriend;
     private final List<FriendCheckItem> checkItems = new ArrayList<>();
     private final List<String> availableFriends;
+    private final String preselectedUsername;
     private JCheckBox chkEncrypted;
     private JLabel lblSelectedCount;
     private JLabel lblError;
@@ -39,11 +40,68 @@ public class CreateGroupDialog extends JDialog {
     private final OnGroupCreatedListener listener;
 
     public CreateGroupDialog(Frame parent, List<String> friends, OnGroupCreatedListener listener) {
+        this(parent, friends, null, null, listener);
+    }
+
+    /**
+     * Khởi tạo hộp thoại Tạo nhóm và chọn sẵn một người dùng cụ thể (U8, U9).
+     */
+    public CreateGroupDialog(Frame parent,
+                             List<String> friends,
+                             String preselectedUsername,
+                             String preselectedFullName,
+                             OnGroupCreatedListener listener) {
         super(parent, "Tạo nhóm trò chuyện mới", true);
-        this.availableFriends = (friends != null && !friends.isEmpty()) ? friends : getDefaultFriends();
+        this.preselectedUsername = (preselectedUsername != null && !preselectedUsername.trim().isEmpty())
+                ? preselectedUsername.trim().replaceFirst("^@", "")
+                : null;
+        this.availableFriends = buildAvailableFriendsList(friends, this.preselectedUsername, preselectedFullName);
         this.listener = listener;
 
         initComponents();
+        applyPreselection();
+    }
+
+    private List<String> buildAvailableFriendsList(List<String> friends, String preUsername, String preFullName) {
+        List<String> result = new ArrayList<>();
+        if (friends != null) {
+            result.addAll(friends);
+        } else if (preUsername == null) {
+            result.addAll(getDefaultFriends());
+        }
+
+        if (preUsername != null) {
+            boolean alreadyIncluded = false;
+            String tagToken = "(@" + preUsername.toLowerCase() + ")";
+            for (String item : result) {
+                if (item != null && (item.toLowerCase().contains(tagToken)
+                        || item.equalsIgnoreCase(preUsername))) {
+                    alreadyIncluded = true;
+                    break;
+                }
+            }
+            if (!alreadyIncluded) {
+                String displayName = (preFullName != null && !preFullName.trim().isEmpty())
+                        ? preFullName.trim()
+                        : preUsername;
+                result.add(0, displayName + " (@" + preUsername + ")");
+            }
+        }
+        return result;
+    }
+
+    private void applyPreselection() {
+        if (preselectedUsername == null) {
+            return;
+        }
+        String tagToken = "(@" + preselectedUsername.toLowerCase() + ")";
+        for (FriendCheckItem item : checkItems) {
+            String lower = item.friendName.toLowerCase();
+            if (lower.contains(tagToken) || lower.equals(preselectedUsername.toLowerCase())) {
+                item.setSelected(true);
+            }
+        }
+        updateCount();
     }
 
     private List<String> getDefaultFriends() {

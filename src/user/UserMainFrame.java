@@ -1,5 +1,7 @@
 package user;
 
+import server.SocketProtocol;
+import user.dao.SocialDAO;
 import user.dao.UserAuthDAO;
 import user.service.ChatClient;
 import user.service.UserSession;
@@ -11,6 +13,8 @@ import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
 
 /**
  * Khung ứng dụng chính dành cho Người dùng (UserMainFrame)
@@ -23,6 +27,7 @@ public class UserMainFrame extends JFrame {
 
     private final String currentUsername;
     private String currentDisplayName;
+    private final SocialDAO socialDAO = new SocialDAO();
     private ChatClient.ChatEventListener sessionEventListener;
 
     // 3 Cột chính
@@ -118,6 +123,11 @@ public class UserMainFrame extends JFrame {
             }
 
             @Override
+            public void onCreateGroupWithUserRequested(String username, String fullName) {
+                openCreateGroupDialog(username, fullName);
+            }
+
+            @Override
             public void onGlobalSearchRequested() {
                 openGlobalSearchDialog();
             }
@@ -160,18 +170,7 @@ public class UserMainFrame extends JFrame {
 
             @Override
             public void onBlockUser(String targetName) {
-                int confirm = JOptionPane.showConfirmDialog(
-                        UserMainFrame.this,
-                        "Bạn có chắc chắn muốn chặn " + targetName + "?",
-                        "Xác nhận chặn",
-                        JOptionPane.YES_NO_OPTION,
-                        JOptionPane.ERROR_MESSAGE
-                );
-                if (confirm == JOptionPane.YES_OPTION) {
-                    sidebar.getFriendsPanel().removeFriend(targetName);
-                    sidebar.getOnlinePanel().removeOnline(targetName);
-                    JOptionPane.showMessageDialog(UserMainFrame.this, "Đã chặn @" + targetName + " thành công!", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
-                }
+                handleBlockFromDetails(targetName);
             }
 
             @Override
@@ -223,7 +222,7 @@ public class UserMainFrame extends JFrame {
             }
         });
 
-        // Nạp cuộc trò chuyện đầu tiên mặc định
+        // Nạp cuộc trò chuyện đầu tiên mặc định & dữ liệu xã hội thật từ PostgreSQL
         SwingUtilities.invokeLater(() -> {
             applyDividers();
 
@@ -231,6 +230,19 @@ public class UserMainFrame extends JFrame {
             if (defaultConv != null) {
                 chatArea.setConversation(defaultConv);
                 chatDetails.setConversation(defaultConv);
+            }
+
+            if (UserSession.getInstance().isLoggedIn()) {
+                sidebar.loadInitialSocialData();
+                ChatClient client = UserSession.getInstance().getChatClient();
+                if (client != null && client.isConnected()) {
+                    Set<Long> cachedOnline = client.getOnlineUserIds();
+                    if (!cachedOnline.isEmpty()) {
+                        syncOnlineUsersAcrossUI(cachedOnline);
+                    }
+                    // Yêu cầu server gửi lại danh sách online mới nhất trên luồng nền
+                    new Thread(client::requestOnlineList, "ChatClient-RequestOnlineList").start();
+                }
             }
         });
     }
@@ -312,30 +324,54 @@ public class UserMainFrame extends JFrame {
      * Mở CreateGroupDialog (Tạo nhóm chat mới)
      */
     public void openCreateGroupDialog() {
-        List<String> friends = sidebar.getFriendsPanel().getFriendDisplayList();
-        CreateGroupDialog dialog = new CreateGroupDialog(this, friends, (groupName, members, encrypted) -> {
-            String newId = "chat_group_" + System.currentTimeMillis();
-            ChatDataModels.Conversation newGroup = new ChatDataModels.Conversation(
-                    newId, groupName, members.size() + 1 + " thành viên",
-                    "Bạn đã tạo nhóm mới", "Vừa xong", 0, true, true, encrypted
-            );
-            // Người tạo nhóm là Admin mặc định
-            newGroup.addGroupMember(new ChatDataModels.GroupMember(currentUsername, currentDisplayName, true));
-            for (String m : members) {
-                String cleanName = m.replaceAll("\\(.*?\\)", "").trim();
-                String userTag = cleanName.toLowerCase().replace(" ", "_");
-                newGroup.addGroupMember(new ChatDataModels.GroupMember(userTag, cleanName, false));
-            }
-            newGroup.getMessages().add(new ChatDataModels.ChatMessage(
-                    "Hệ thống", "Nhóm \"" + groupName + "\" đã được tạo thành công." + (encrypted ? " Cuộc trò chuyện được mã hóa đầu cuối." : ""),
-                    "Vừa xong", false
-            ));
+        openCreateGroupDialog(null, null);
+    }
 
-            sidebar.getChatsPanel().addConversation(newGroup);
-            chatArea.setConversation(newGroup);
-            chatDetails.setConversation(newGroup);
-        });
+    /**
+     * Mở CreateGroupDialog và chọn sẵn 1 người dùng cụ thể (từ OnlineTabPanel / SearchTabPanel — U8, U9)
+     */
+    public void openCreateGroupDialog(String preselectedUsername, String preselectedFullName) {
+        List<String> friends = sidebar.getFriendsPanel().getFriendDisplayList();
+        CreateGroupDialog dialog = new CreateGroupDialog(
+                this,
+                friends,
+                preselectedUsername,
+                preselectedFullName,
+                (groupName, members, encrypted) -> {
+                    String newId = "chat_group_" + System.currentTimeMillis();
+                    ChatDataModels.Conversation newGroup = new ChatDataModels.Conversation(
+                            newId, groupName, members.size() + 1 + " thành viên",
+                            "Bạn đã tạo nhóm mới", "Vừa xong", 0, true, true, encrypted
+                    );
+                    // Người tạo nhóm là Admin mặc định
+                    newGroup.addGroupMember(new ChatDataModels.GroupMember(currentUsername, currentDisplayName, true));
+                    for (String m : members) {
+                        String cleanName = m.replaceAll("\\(.*?\\)", "").trim();
+                        String userTag = extractUsernameTag(m, cleanName);
+                        newGroup.addGroupMember(new ChatDataModels.GroupMember(userTag, cleanName, false));
+                    }
+                    newGroup.getMessages().add(new ChatDataModels.ChatMessage(
+                            "Hệ thống", "Nhóm \"" + groupName + "\" đã được tạo thành công." + (encrypted ? " Cuộc trò chuyện được mã hóa đầu cuối." : ""),
+                            "Vừa xong", false
+                    ));
+
+                    sidebar.getChatsPanel().addConversation(newGroup);
+                    chatArea.setConversation(newGroup);
+                    chatDetails.setConversation(newGroup);
+                }
+        );
         dialog.setVisible(true);
+    }
+
+    private static String extractUsernameTag(String displayEntry, String fallbackName) {
+        if (displayEntry != null) {
+            int start = displayEntry.indexOf("(@");
+            int end = displayEntry.indexOf(')', start);
+            if (start >= 0 && end > start + 2) {
+                return displayEntry.substring(start + 2, end).trim();
+            }
+        }
+        return fallbackName.toLowerCase().replace(" ", "_");
     }
 
     /**
@@ -371,19 +407,93 @@ public class UserMainFrame extends JFrame {
     }
 
     /**
-     * Mở SpamReportDialog (Báo cáo vi phạm / Spam)
+     * Mở SpamReportDialog (Báo cáo vi phạm / Spam — U10)
      */
     public void openSpamReportDialog(ChatDataModels.Conversation conv) {
         if (conv == null) return;
         SpamReportDialog dialog = new SpamReportDialog(this, conv, currentUsername, report -> {
             if (report.isBlocked()) {
-                sidebar.getFriendsPanel().removeFriend(conv.getTitle());
-                sidebar.getOnlinePanel().removeOnline(conv.getTitle());
+                sidebar.getFriendsPanel().reloadFromDatabase();
+                sidebar.getRequestsPanel().reloadFromDatabase();
+                sidebar.getSearchPanel().refreshSearch();
             }
             System.out.println("[SPAM REPORT] Đã ghi nhận báo cáo spam đối với: " + report.getTargetName()
                     + " | Lý do: " + report.getReason() + " | Người báo cáo: " + report.getReporter());
         });
         dialog.setVisible(true);
+    }
+
+    /**
+     * Chặn người dùng từ cột Chi tiết hội thoại (ChatDetailsPanel) lưu thật vào DB và đồng bộ realtime.
+     */
+    private void handleBlockFromDetails(String targetName) {
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        ChatDataModels.Conversation selectedConv = sidebar.getChatsPanel().getSelectedConversation();
+
+        if (currentUserId <= 0) {
+            sidebar.getFriendsPanel().removeFriend(targetName);
+            sidebar.getOnlinePanel().removeOnline(targetName);
+            JOptionPane.showMessageDialog(this, "Đã chặn " + targetName + " thành công!", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        SwingWorker<Long, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Long doInBackground() throws Exception {
+                Long targetUserId = null;
+                if (selectedConv != null && !selectedConv.isGroup()) {
+                    if (selectedConv.getPartnerId() > 0) {
+                        targetUserId = selectedConv.getPartnerId();
+                    } else if (selectedConv.getPartnerUsername() != null && !selectedConv.getPartnerUsername().isBlank()) {
+                        targetUserId = socialDAO.findUserIdByUsername(selectedConv.getPartnerUsername());
+                    } else if (selectedConv.getSubtitle() != null && selectedConv.getSubtitle().trim().startsWith("@")) {
+                        targetUserId = socialDAO.findUserIdByUsername(selectedConv.getSubtitle().trim());
+                    }
+                }
+                if (targetUserId == null && targetName != null && !targetName.isBlank()) {
+                    targetUserId = socialDAO.findUserIdByUsername(targetName);
+                    if (targetUserId == null) {
+                        targetUserId = socialDAO.findUserIdByFullName(targetName);
+                    }
+                }
+                if (targetUserId == null || targetUserId <= 0) {
+                    throw new IllegalArgumentException("Không tìm thấy tài khoản người dùng '" + targetName + "' trong cơ sở dữ liệu.");
+                }
+                socialDAO.blockUser(currentUserId, targetUserId);
+                ChatClient client = UserSession.getInstance().getChatClient();
+                if (client != null && client.isConnected()) {
+                    client.sendFriendEvent(targetUserId, SocketProtocol.FriendAction.BLOCKED);
+                }
+                return targetUserId;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    sidebar.getFriendsPanel().reloadFromDatabase();
+                    sidebar.getRequestsPanel().reloadFromDatabase();
+                    sidebar.getSearchPanel().refreshSearch();
+                    JOptionPane.showMessageDialog(
+                            UserMainFrame.this,
+                            "Đã chặn và hủy kết bạn với " + targetName + " thành công!",
+                            "Đã chặn",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    JOptionPane.showMessageDialog(
+                            UserMainFrame.this,
+                            "Không thể chặn người dùng:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                            "Lỗi hệ thống",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
     }
 
     /**
@@ -414,6 +524,26 @@ public class UserMainFrame extends JFrame {
         if (chatClient != null) {
             sessionEventListener = new ChatClient.ChatEventListener() {
                 @Override
+                public void onConnected() {
+                    new Thread(chatClient::requestOnlineList, "ChatClient-RefreshOnlineList").start();
+                }
+
+                @Override
+                public void onOnlineList(Set<Long> onlineUserIds) {
+                    syncOnlineUsersAcrossUI(onlineUserIds);
+                }
+
+                @Override
+                public void onPresenceUpdate(long userId, String username, String fullName, boolean online) {
+                    syncSingleUserPresenceAcrossUI(userId, username, online);
+                }
+
+                @Override
+                public void onFriendEvent(SocketProtocol.Packet packet) {
+                    handleRealtimeFriendEvent(packet);
+                }
+
+                @Override
                 public void onForceLogout(String reason) {
                     detachSessionListeners();
                     UserSession.getInstance().logout();
@@ -431,6 +561,95 @@ public class UserMainFrame extends JFrame {
                 }
             };
             chatClient.addListener(sessionEventListener);
+        }
+    }
+
+    private void syncOnlineUsersAcrossUI(Set<Long> onlineUserIds) {
+        sidebar.getFriendsPanel().applyOnlineSet(onlineUserIds);
+        sidebar.getSearchPanel().applyOnlineSet(onlineUserIds);
+
+        boolean chatsChanged = false;
+        for (ChatDataModels.Conversation c : sidebar.getChatsPanel().getAllConversations()) {
+            if (!c.isGroup() && c.getPartnerId() > 0) {
+                boolean isOnline = onlineUserIds != null && onlineUserIds.contains(c.getPartnerId());
+                if (c.isOnline() != isOnline) {
+                    c.setOnline(isOnline);
+                    chatsChanged = true;
+                }
+            }
+        }
+        if (chatsChanged) {
+            sidebar.getChatsPanel().refreshConversationList();
+            ChatDataModels.Conversation selected = sidebar.getChatsPanel().getSelectedConversation();
+            if (selected != null) {
+                chatDetails.setConversation(selected);
+            }
+        }
+    }
+
+    private void syncSingleUserPresenceAcrossUI(long userId, String username, boolean online) {
+        sidebar.getFriendsPanel().updateUserPresence(userId, online);
+        sidebar.getSearchPanel().updateUserPresence(userId, online);
+
+        boolean chatsChanged = false;
+        for (ChatDataModels.Conversation c : sidebar.getChatsPanel().getAllConversations()) {
+            if (c.isGroup()) continue;
+            boolean matched = (userId > 0 && c.getPartnerId() == userId)
+                    || (username != null && !username.isBlank()
+                    && (username.equalsIgnoreCase(c.getPartnerUsername())
+                    || ("@" + username).equalsIgnoreCase(c.getSubtitle())));
+            if (matched && c.isOnline() != online) {
+                c.setOnline(online);
+                chatsChanged = true;
+            }
+        }
+        if (chatsChanged) {
+            sidebar.getChatsPanel().refreshConversationList();
+            ChatDataModels.Conversation selected = sidebar.getChatsPanel().getSelectedConversation();
+            if (selected != null) {
+                chatDetails.setConversation(selected);
+            }
+        }
+    }
+
+    private void handleRealtimeFriendEvent(SocketProtocol.Packet packet) {
+        if (packet == null) return;
+        String action = packet.getAction();
+        if (action == null) {
+            sidebar.loadInitialSocialData();
+            return;
+        }
+        switch (action) {
+            case SocketProtocol.FriendAction.REQUEST_SENT:
+                sidebar.getRequestsPanel().reloadFromDatabase();
+                sidebar.getSearchPanel().refreshSearch();
+                break;
+
+            case SocketProtocol.FriendAction.REQUEST_ACCEPTED:
+                sidebar.getFriendsPanel().reloadFromDatabase();
+                sidebar.getRequestsPanel().reloadFromDatabase();
+                sidebar.getSearchPanel().refreshSearch();
+                break;
+
+            case SocketProtocol.FriendAction.REQUEST_REJECTED:
+                sidebar.getRequestsPanel().reloadFromDatabase();
+                sidebar.getSearchPanel().refreshSearch();
+                break;
+
+            case SocketProtocol.FriendAction.UNFRIENDED:
+                sidebar.getFriendsPanel().reloadFromDatabase();
+                sidebar.getSearchPanel().refreshSearch();
+                break;
+
+            case SocketProtocol.FriendAction.BLOCKED:
+                sidebar.getFriendsPanel().reloadFromDatabase();
+                sidebar.getRequestsPanel().reloadFromDatabase();
+                sidebar.getSearchPanel().refreshSearch();
+                break;
+
+            default:
+                sidebar.loadInitialSocialData();
+                break;
         }
     }
 

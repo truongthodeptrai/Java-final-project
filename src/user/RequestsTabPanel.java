@@ -1,34 +1,51 @@
 package user;
 
+import server.SocketProtocol;
+import user.dao.SocialDAO;
+import user.service.ChatClient;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Tab 4: Danh sách lời mời kết bạn chờ duyệt (RequestsTabPanel)
- * Quản lý các yêu cầu kết bạn được gửi đến, hỗ trợ lọc theo tên, hiển thị lời nhắn,
- * thời gian gửi và hai nút thao tác: Đồng ý / Từ chối (Mục 7a, 7b).
+ * Tab 4: Danh sách lời mời kết bạn chờ duyệt (RequestsTabPanel — U7a–b).
+ *
+ * <p>Tải các lời mời kết bạn đang chờ từ bảng {@code friend_requests} qua {@link SocialDAO},
+ * hỗ trợ lọc theo tên (không dấu) và thao tác Đồng ý (thêm {@code friendships} chuẩn
+ * {@code user_id_1 < user_id_2} + bắn {@code FRIEND_EVENT}) / Từ chối.
  */
 public class RequestsTabPanel extends JPanel {
 
+    private static final String FILTER_PLACEHOLDER = "Lọc lời mời theo tên...";
+
     private final UserSidebar sidebar;
+    private final SocialDAO socialDAO = new SocialDAO();
     private final JPanel listContainer;
     private final List<ChatDataModels.FriendRequest> requests = new ArrayList<>();
     private final List<RequestItemPanel> itemPanels = new ArrayList<>();
     private final JLabel lblCount;
-    private JTextField txtFilterRequests;
+    private final JTextField txtFilterRequests;
+    private final AtomicLong loadSequence = new AtomicLong(0);
+    private String currentFilterQuery = "";
 
     public RequestsTabPanel(UserSidebar sidebar) {
         this.sidebar = sidebar;
         setLayout(new BorderLayout());
         setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
 
-        // Sub-header đếm số lượng & ô lọc theo tên (Mục 7a)
+        // Sub-header đếm số lượng & ô lọc theo tên (U7a)
         JPanel subHeader = new JPanel();
         subHeader.setLayout(new BoxLayout(subHeader, BoxLayout.Y_AXIS));
         subHeader.setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
@@ -37,14 +54,14 @@ public class RequestsTabPanel extends JPanel {
         JPanel titleRow = new JPanel(new BorderLayout());
         titleRow.setOpaque(false);
 
-        lblCount = new JLabel("Lời mời kết bạn chờ duyệt (3)");
+        lblCount = new JLabel("Lời mời kết bạn chờ duyệt (0)");
         lblCount.setFont(UserUITheme.FONT_BODY_BOLD);
         lblCount.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
         titleRow.add(lblCount, BorderLayout.WEST);
         subHeader.add(titleRow);
         subHeader.add(Box.createVerticalStrut(6));
 
-        txtFilterRequests = UserUITheme.createTextField("Lọc lời mời theo tên...");
+        txtFilterRequests = UserUITheme.createTextField(FILTER_PLACEHOLDER);
         txtFilterRequests.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
         txtFilterRequests.getDocument().addDocumentListener(new DocumentListener() {
             @Override
@@ -63,7 +80,6 @@ public class RequestsTabPanel extends JPanel {
         listContainer.setLayout(new BoxLayout(listContainer, BoxLayout.Y_AXIS));
         listContainer.setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
 
-        initMockRequests();
         renderList();
 
         JScrollPane scrollPane = new JScrollPane(listContainer);
@@ -73,10 +89,46 @@ public class RequestsTabPanel extends JPanel {
         add(scrollPane, BorderLayout.CENTER);
     }
 
-    private void initMockRequests() {
-        requests.add(new ChatDataModels.FriendRequest("req_1", "long_hv", "Hoàng Văn Long", "10 phút trước", "Chào bạn, mình học cùng lớp Java!"));
-        requests.add(new ChatDataModels.FriendRequest("req_2", "linh_dt", "Đỗ Thùy Linh", "2 giờ trước", "Kết bạn với mình để trao đổi đồ án nhé."));
-        requests.add(new ChatDataModels.FriendRequest("req_3", "son_tc", "Trịnh Công Sơn", "Hôm qua", "Rất vui được kết nối với bạn!"));
+    /**
+     * Tải lại danh sách lời mời kết bạn đang chờ từ PostgreSQL trên SwingWorker.
+     */
+    public void reloadFromDatabase() {
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        if (currentUserId <= 0) {
+            requests.clear();
+            renderList();
+            return;
+        }
+
+        final long seq = loadSequence.incrementAndGet();
+        SwingWorker<List<ChatDataModels.FriendRequest>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<ChatDataModels.FriendRequest> doInBackground() throws Exception {
+                return socialDAO.getPendingRequests(currentUserId, "");
+            }
+
+            @Override
+            protected void done() {
+                if (seq != loadSequence.get()) {
+                    return;
+                }
+                try {
+                    List<ChatDataModels.FriendRequest> loaded = get();
+                    requests.clear();
+                    requests.addAll(loaded);
+                    renderList();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String detail = (cause != null && cause.getMessage() != null)
+                            ? cause.getMessage()
+                            : "Không thể tải danh sách lời mời kết bạn.";
+                    showEmptyMessage("Lỗi tải lời mời: " + detail);
+                }
+            }
+        };
+        worker.execute();
     }
 
     private void renderList() {
@@ -84,39 +136,61 @@ public class RequestsTabPanel extends JPanel {
         itemPanels.clear();
 
         if (requests.isEmpty()) {
-            JPanel emptyPanel = new JPanel(new GridBagLayout());
-            emptyPanel.setOpaque(false);
-            JLabel lblEmpty = new JLabel("Không có lời mời kết bạn nào.");
-            lblEmpty.setFont(UserUITheme.FONT_BODY);
-            lblEmpty.setForeground(UserUITheme.COLOR_TEXT_MUTED);
-            emptyPanel.add(lblEmpty);
-            listContainer.add(emptyPanel);
+            showEmptyMessage("Không có lời mời kết bạn nào.");
         } else {
             for (ChatDataModels.FriendRequest req : requests) {
                 RequestItemPanel item = new RequestItemPanel(req);
                 itemPanels.add(item);
-                listContainer.add(item);
             }
+            applyFilterToContainer(currentFilterQuery);
         }
 
         lblCount.setText("Lời mời kết bạn chờ duyệt (" + requests.size() + ")");
+        if (sidebar != null) {
+            sidebar.updateRequestsBadge(requests.size());
+        }
+        listContainer.revalidate();
+        listContainer.repaint();
+    }
+
+    private void showEmptyMessage(String message) {
+        listContainer.removeAll();
+        JPanel emptyPanel = new JPanel(new GridBagLayout());
+        emptyPanel.setOpaque(false);
+        emptyPanel.setBorder(new EmptyBorder(24, 16, 24, 16));
+        JLabel lblEmpty = new JLabel(message);
+        lblEmpty.setFont(UserUITheme.FONT_BODY);
+        lblEmpty.setForeground(UserUITheme.COLOR_TEXT_MUTED);
+        emptyPanel.add(lblEmpty);
+        listContainer.add(emptyPanel);
         listContainer.revalidate();
         listContainer.repaint();
     }
 
     /**
-     * Lọc danh sách yêu cầu kết bạn theo tên hoặc username (Mục 7a)
+     * Lọc danh sách yêu cầu kết bạn theo tên hoặc username (không dấu — U7a).
      */
     public void filter(String query) {
+        String q = query != null ? query.trim() : "";
+        if (q.equalsIgnoreCase(FILTER_PLACEHOLDER)) {
+            q = "";
+        }
+        this.currentFilterQuery = q;
+        if (requests.isEmpty()) {
+            return;
+        }
+        applyFilterToContainer(q);
+    }
+
+    private void applyFilterToContainer(String query) {
         listContainer.removeAll();
-        String q = query != null ? query.trim().toLowerCase() : "";
-        if (q.equals("lọc lời mời theo tên...")) q = "";
+        String normQuery = normalizeVietnamese(query);
 
         boolean any = false;
         for (RequestItemPanel item : itemPanels) {
-            String fullName = item.req.getFullName().toLowerCase();
-            String username = item.req.getUsername().toLowerCase();
-            if (q.isEmpty() || fullName.contains(q) || username.contains(q)) {
+            String fullName = normalizeVietnamese(item.req.getFullName());
+            String username = normalizeVietnamese(item.req.getUsername());
+            if (normQuery.isEmpty() || fullName.contains(normQuery) || username.contains(normQuery)) {
                 listContainer.add(item);
                 any = true;
             }
@@ -125,6 +199,7 @@ public class RequestsTabPanel extends JPanel {
         if (!any && !requests.isEmpty()) {
             JPanel empty = new JPanel(new GridBagLayout());
             empty.setOpaque(false);
+            empty.setBorder(new EmptyBorder(24, 16, 24, 16));
             JLabel lblEmpty = new JLabel("Không tìm thấy lời mời phù hợp.");
             lblEmpty.setFont(UserUITheme.FONT_BODY);
             lblEmpty.setForeground(UserUITheme.COLOR_TEXT_MUTED);
@@ -134,6 +209,142 @@ public class RequestsTabPanel extends JPanel {
 
         listContainer.revalidate();
         listContainer.repaint();
+    }
+
+    private void handleAccept(ChatDataModels.FriendRequest req, JButton btnAccept, JButton btnDecline) {
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        if (currentUserId <= 0 || req.getRequestId() <= 0) {
+            return;
+        }
+
+        btnAccept.setEnabled(false);
+        btnDecline.setEnabled(false);
+
+        ChatClient client = UserSession.getInstance().getChatClient();
+        Set<Long> onlineSnapshot = client != null ? client.getOnlineUserIds() : Collections.emptySet();
+
+        SwingWorker<ChatDataModels.Friend, Void> worker = new SwingWorker<>() {
+            @Override
+            protected ChatDataModels.Friend doInBackground() throws Exception {
+                ChatDataModels.Friend newFriend = socialDAO.acceptFriendRequest(req.getRequestId(), currentUserId, onlineSnapshot);
+                // Bắn sự kiện FRIEND_EVENT realtime cho người gửi lời mời trên luồng nền
+                ChatClient activeClient = UserSession.getInstance().getChatClient();
+                if (activeClient != null && activeClient.isConnected() && req.getSenderId() > 0) {
+                    activeClient.sendFriendEvent(req.getSenderId(), SocketProtocol.FriendAction.REQUEST_ACCEPTED);
+                }
+                return newFriend;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ChatDataModels.Friend newFriend = get();
+                    requests.remove(req);
+                    renderList();
+
+                    if (sidebar != null) {
+                        if (sidebar.getFriendsPanel() != null) {
+                            sidebar.getFriendsPanel().addFriend(newFriend);
+                            sidebar.getFriendsPanel().reloadFromDatabase();
+                        }
+                        if (sidebar.getSearchPanel() != null) {
+                            sidebar.getSearchPanel().refreshSearch();
+                        }
+                    }
+
+                    JOptionPane.showMessageDialog(
+                            RequestsTabPanel.this,
+                            "Đã chấp nhận kết bạn với " + req.getFullName() + " (@" + req.getUsername() + ")!",
+                            "Thành công",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    btnAccept.setEnabled(true);
+                    btnDecline.setEnabled(true);
+                } catch (ExecutionException ex) {
+                    btnAccept.setEnabled(true);
+                    btnDecline.setEnabled(true);
+                    Throwable cause = ex.getCause();
+                    JOptionPane.showMessageDialog(
+                            RequestsTabPanel.this,
+                            "Không thể chấp nhận lời mời:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                            "Lỗi hệ thống",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                    reloadFromDatabase();
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void handleReject(ChatDataModels.FriendRequest req, JButton btnAccept, JButton btnDecline) {
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        if (currentUserId <= 0 || req.getRequestId() <= 0) {
+            return;
+        }
+
+        btnAccept.setEnabled(false);
+        btnDecline.setEnabled(false);
+
+        SwingWorker<Boolean, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Boolean doInBackground() throws Exception {
+                boolean rejected = socialDAO.rejectFriendRequest(req.getRequestId(), currentUserId);
+                ChatClient activeClient = UserSession.getInstance().getChatClient();
+                if (activeClient != null && activeClient.isConnected() && req.getSenderId() > 0) {
+                    activeClient.sendFriendEvent(req.getSenderId(), SocketProtocol.FriendAction.REQUEST_REJECTED);
+                }
+                return rejected;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    requests.remove(req);
+                    renderList();
+
+                    if (sidebar != null && sidebar.getSearchPanel() != null) {
+                        sidebar.getSearchPanel().refreshSearch();
+                    }
+
+                    JOptionPane.showMessageDialog(
+                            RequestsTabPanel.this,
+                            "Đã từ chối lời mời kết bạn từ @" + req.getUsername(),
+                            "Đã từ chối",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    btnAccept.setEnabled(true);
+                    btnDecline.setEnabled(true);
+                } catch (ExecutionException ex) {
+                    btnAccept.setEnabled(true);
+                    btnDecline.setEnabled(true);
+                    Throwable cause = ex.getCause();
+                    JOptionPane.showMessageDialog(
+                            RequestsTabPanel.this,
+                            "Không thể từ chối lời mời:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                            "Lỗi hệ thống",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private static String normalizeVietnamese(String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
+        }
+        String nfd = Normalizer.normalize(input, Normalizer.Form.NFD);
+        return nfd.replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+                .toLowerCase();
     }
 
     /**
@@ -147,6 +358,7 @@ public class RequestsTabPanel extends JPanel {
             setLayout(new BorderLayout(10, 0));
             setOpaque(true);
             setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
+            setMaximumSize(new Dimension(Integer.MAX_VALUE, 118));
             setBorder(new CompoundBorder(
                     BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(240, 243, 248)),
                     new EmptyBorder(12, 14, 12, 14)
@@ -163,6 +375,7 @@ public class RequestsTabPanel extends JPanel {
 
             JPanel nameRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
             nameRow.setOpaque(false);
+            nameRow.setAlignmentX(Component.LEFT_ALIGNMENT);
             JLabel lblName = new JLabel(req.getFullName());
             lblName.setFont(UserUITheme.FONT_BODY_BOLD);
             lblName.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
@@ -176,11 +389,13 @@ public class RequestsTabPanel extends JPanel {
             JLabel lblUser = new JLabel("@" + req.getUsername());
             lblUser.setFont(UserUITheme.FONT_SMALL);
             lblUser.setForeground(UserUITheme.COLOR_TEXT_SECONDARY);
+            lblUser.setAlignmentX(Component.LEFT_ALIGNMENT);
 
-            JLabel lblNote = new JLabel("\"" + req.getNote() + "\"");
+            JLabel lblNote = new JLabel(req.getNote() != null ? req.getNote() : "Muốn kết bạn với bạn");
             lblNote.setFont(UserUITheme.FONT_SMALL);
             lblNote.setForeground(new Color(80, 95, 115));
             lblNote.setBorder(new EmptyBorder(4, 0, 6, 0));
+            lblNote.setAlignmentX(Component.LEFT_ALIGNMENT);
 
             centerBox.add(nameRow);
             centerBox.add(lblUser);
@@ -189,6 +404,7 @@ public class RequestsTabPanel extends JPanel {
             // Hàng 2 nút: Đồng ý & Từ chối
             JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
             btnRow.setOpaque(false);
+            btnRow.setAlignmentX(Component.LEFT_ALIGNMENT);
 
             JButton btnAccept = new JButton("Đồng ý");
             btnAccept.setFont(UserUITheme.FONT_SMALL_BOLD);
@@ -198,16 +414,6 @@ public class RequestsTabPanel extends JPanel {
             btnAccept.setBorderPainted(false);
             btnAccept.setCursor(new Cursor(Cursor.HAND_CURSOR));
             btnAccept.setBorder(new EmptyBorder(5, 14, 5, 14));
-            btnAccept.addActionListener(e -> {
-                requests.remove(req);
-                if (sidebar != null && sidebar.getFriendsPanel() != null) {
-                    sidebar.getFriendsPanel().addFriend(new ChatDataModels.Friend(
-                            req.getUsername(), req.getFullName(), req.getUsername() + "@gmail.com", true, "Đang hoạt động"
-                    ));
-                }
-                renderList();
-                JOptionPane.showMessageDialog(this, "Đã chấp nhận kết bạn với " + req.getFullName() + "!", "Thành công", JOptionPane.INFORMATION_MESSAGE);
-            });
 
             JButton btnDecline = new JButton("Từ chối");
             btnDecline.setFont(UserUITheme.FONT_SMALL_BOLD);
@@ -217,11 +423,9 @@ public class RequestsTabPanel extends JPanel {
             btnDecline.setBorderPainted(false);
             btnDecline.setCursor(new Cursor(Cursor.HAND_CURSOR));
             btnDecline.setBorder(new EmptyBorder(5, 14, 5, 14));
-            btnDecline.addActionListener(e -> {
-                requests.remove(req);
-                renderList();
-                JOptionPane.showMessageDialog(this, "Đã từ chối lời mời từ @" + req.getUsername(), "Đã từ chối", JOptionPane.INFORMATION_MESSAGE);
-            });
+
+            btnAccept.addActionListener(e -> handleAccept(req, btnAccept, btnDecline));
+            btnDecline.addActionListener(e -> handleReject(req, btnAccept, btnDecline));
 
             btnRow.add(btnAccept);
             btnRow.add(btnDecline);
