@@ -23,10 +23,10 @@ public class NewUserPanel extends JPanel {
             BorderFactory.createEmptyBorder(30, 35, 30, 35)
         );
 
-        // Page heading
+        // Tiêu đề trang
         add(createHeading(), BorderLayout.NORTH);
 
-        // Main content
+        // Nội dung chính
         JPanel mainContent = new JPanel(
             new BorderLayout(0, 20)
         );
@@ -46,7 +46,7 @@ public class NewUserPanel extends JPanel {
         add(mainContent, BorderLayout.CENTER);
     }
 
-    // Create page heading
+    // Tạo phần tiêu đề trang
     private JPanel createHeading() {
 
         JPanel panel = new JPanel();
@@ -57,7 +57,7 @@ public class NewUserPanel extends JPanel {
 
         panel.setBackground(BACKGROUND_COLOR);
 
-        JLabel title = new JLabel("New Registrations");
+        JLabel title = new JLabel("Đăng ký mới");
 
         title.setFont(
             new Font("Arial", Font.BOLD, 28)
@@ -66,7 +66,7 @@ public class NewUserPanel extends JPanel {
         title.setForeground(TEXT_COLOR);
 
         JLabel description = new JLabel(
-            "View newly registered users within a selected period"
+            "Xem người dùng mới đăng ký trong khoảng thời gian đã chọn"
         );
 
         description.setFont(
@@ -84,7 +84,7 @@ public class NewUserPanel extends JPanel {
         return panel;
     }
 
-    // Create date filters, search and sorting toolbar
+    // Tạo thanh công cụ gồm bộ lọc ngày, tìm kiếm và sắp xếp
     private JPanel createToolbar() {
 
         JPanel panel = new JPanel(
@@ -102,7 +102,7 @@ public class NewUserPanel extends JPanel {
             )
         );
 
-        // Starting date
+        // Ngày bắt đầu
         JSpinner fromDate = new JSpinner(
             new SpinnerDateModel(
                 new Date(),
@@ -116,7 +116,7 @@ public class NewUserPanel extends JPanel {
             new JSpinner.DateEditor(fromDate, "dd/MM/yyyy")
         );
 
-        // Ending date
+        // Ngày kết thúc
         JSpinner toDate = new JSpinner(
             new SpinnerDateModel(
                 new Date(),
@@ -130,14 +130,14 @@ public class NewUserPanel extends JPanel {
             new JSpinner.DateEditor(toDate, "dd/MM/yyyy")
         );
 
-        // Search field
+        // Ô tìm kiếm
         JTextField searchField = new JTextField(15);
 
         searchField.setFont(
             new Font("Arial", Font.PLAIN, 13)
         );
 
-        searchField.setText("Search...");
+        searchField.setText("Tìm kiếm...");
         searchField.setForeground(Color.GRAY);
 
         searchField.addFocusListener(
@@ -148,7 +148,7 @@ public class NewUserPanel extends JPanel {
                     java.awt.event.FocusEvent e
                 ) {
 
-                    if (searchField.getText().equals("Search...")) {
+                    if (searchField.getText().equals("Tìm kiếm...")) {
                         searchField.setText("");
                         searchField.setForeground(Color.BLACK);
                     }
@@ -160,17 +160,17 @@ public class NewUserPanel extends JPanel {
                 ) {
 
                     if (searchField.getText().isEmpty()) {
-                        searchField.setText("Search...");
+                        searchField.setText("Tìm kiếm...");
                         searchField.setForeground(Color.GRAY);
                     }
                 }
             }
         );
 
-        // Sorting options
+        // Các tùy chọn sắp xếp
         String[] sortOptions = {
-            "Name",
-            "Registration Date"
+            "Tên",
+            "Ngày đăng ký"
         };
 
         JComboBox<String> sortFilter =
@@ -180,22 +180,22 @@ public class NewUserPanel extends JPanel {
             new Font("Arial", Font.PLAIN, 13)
         );
 
-        // Add components
-        panel.add(new JLabel("From:"));
+        // Thêm các thành phần vào thanh công cụ
+        panel.add(new JLabel("Từ ngày:"));
         panel.add(fromDate);
 
-        panel.add(new JLabel("To:"));
+        panel.add(new JLabel("Đến ngày:"));
         panel.add(toDate);
 
         panel.add(searchField);
 
-        panel.add(new JLabel("Sort by:"));
+        panel.add(new JLabel("Sắp xếp theo:"));
         panel.add(sortFilter);
 
         return panel;
     }
 
-    // Create newly registered users table
+    // Tạo bảng người dùng mới đăng ký
     private JPanel createUserTable() {
 
         JPanel panel = new JPanel(
@@ -215,7 +215,7 @@ public class NewUserPanel extends JPanel {
             )
         );
 
-        JLabel title = new JLabel("Registered Users");
+        JLabel title = new JLabel("Người dùng đã đăng ký");
 
         title.setFont(
             new Font("Arial", Font.BOLD, 18)
@@ -225,15 +225,15 @@ public class NewUserPanel extends JPanel {
 
         panel.add(title, BorderLayout.NORTH);
 
-        // Table columns
+        // Các cột của bảng
         String[] columns = {
-            "Username",
-            "Full Name",
+            "Tên đăng nhập",
+            "Họ và tên",
             "Email",
-            "Registration Date"
+            "Ngày đăng ký"
         };
 
-        // Sample registration data
+        // Dữ liệu đăng ký mẫu
         Object[][] data = {
             {"john123", "John Smith", "john@email.com",
                 "21/11/2026"},
