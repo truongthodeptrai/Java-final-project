@@ -1,29 +1,52 @@
 package user;
 
+import server.SocketProtocol;
+import user.dao.GroupDAO;
+import user.service.ChatClient;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
 import java.awt.*;
+import java.text.Normalizer;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
 
 /**
- * Hộp thoại Tạo nhóm chat mới (CreateGroupDialog)
- * Cho phép:
- * - Nhập tên nhóm trò chuyện mới
- * - Tìm kiếm và chọn danh sách bạn bè tham gia (yêu cầu tối thiểu 1 người)
- * - Tùy chọn kích hoạt Mã hóa đầu cuối (End-to-End Encryption - E2EE)
+ * Hộp thoại Tạo nhóm chat mới (CreateGroupDialog — U12a &amp; U12g).
+ *
+ * <p>Cho phép:
+ * <ul>
+ *   <li>Nhập tên nhóm trò chuyện mới.</li>
+ *   <li>Tìm kiếm &amp; chọn bạn bè trong danh bạ hoặc thêm nhanh theo {@code @username}
+ *       (bắt buộc chọn tối thiểu 1 thành viên khác ngoài người tạo).</li>
+ *   <li>Tùy chọn kích hoạt Mã hóa đầu cuối (End-to-End Encryption — AES-256-GCM + RSA-2048).</li>
+ *   <li>Lưu trực tiếp vào PostgreSQL qua {@link GroupDAO} (người tạo là {@code admin},
+ *       thành viên mới là {@code member}) và phát sự kiện {@code GROUP_EVENT} realtime.</li>
+ * </ul>
  */
 public class CreateGroupDialog extends JDialog {
+
+    private static final String GROUP_NAME_PLACEHOLDER = "Nhập tên nhóm (ví dụ: Nhóm Đồ án Java)...";
+    private static final String SEARCH_PLACEHOLDER = "Tìm bạn bè hoặc nhập @username để thêm...";
 
     public interface OnGroupCreatedListener {
         void onGroupCreated(String groupName, List<String> members, boolean encrypted);
     }
 
+    private final GroupDAO groupDAO = new GroupDAO();
+
     private JTextField txtGroupName;
     private JTextField txtSearchFriend;
+    private JButton btnLookupUsername;
+    private JPanel membersListPanel;
     private final List<FriendCheckItem> checkItems = new ArrayList<>();
     private final List<String> availableFriends;
     private final String preselectedUsername;
@@ -37,6 +60,7 @@ public class CreateGroupDialog extends JDialog {
     private String createdGroupName = null;
     private final List<String> selectedMembers = new ArrayList<>();
     private boolean isEncrypted = true;
+    private ChatDataModels.Conversation createdConversation = null;
     private final OnGroupCreatedListener listener;
 
     public CreateGroupDialog(Frame parent, List<String> friends, OnGroupCreatedListener listener) {
@@ -66,16 +90,15 @@ public class CreateGroupDialog extends JDialog {
         List<String> result = new ArrayList<>();
         if (friends != null) {
             result.addAll(friends);
-        } else if (preUsername == null) {
+        } else if (preUsername == null && !UserSession.getInstance().isLoggedIn()) {
             result.addAll(getDefaultFriends());
         }
 
         if (preUsername != null) {
             boolean alreadyIncluded = false;
-            String tagToken = "(@" + preUsername.toLowerCase() + ")";
             for (String item : result) {
-                if (item != null && (item.toLowerCase().contains(tagToken)
-                        || item.equalsIgnoreCase(preUsername))) {
+                String extracted = GroupDAO.extractUsername(item);
+                if (extracted != null && extracted.equalsIgnoreCase(preUsername)) {
                     alreadyIncluded = true;
                     break;
                 }
@@ -94,10 +117,9 @@ public class CreateGroupDialog extends JDialog {
         if (preselectedUsername == null) {
             return;
         }
-        String tagToken = "(@" + preselectedUsername.toLowerCase() + ")";
         for (FriendCheckItem item : checkItems) {
-            String lower = item.friendName.toLowerCase();
-            if (lower.contains(tagToken) || lower.equals(preselectedUsername.toLowerCase())) {
+            String extracted = GroupDAO.extractUsername(item.friendName);
+            if (extracted != null && extracted.equalsIgnoreCase(preselectedUsername)) {
                 item.setSelected(true);
             }
         }
@@ -116,7 +138,7 @@ public class CreateGroupDialog extends JDialog {
     }
 
     private void initComponents() {
-        setSize(500, 620);
+        setSize(520, 640);
         setResizable(false);
         setLocationRelativeTo(getParent());
         setLayout(new BorderLayout());
@@ -133,7 +155,7 @@ public class CreateGroupDialog extends JDialog {
         lblTitle.setFont(UserUITheme.FONT_TITLE_MEDIUM);
         lblTitle.setForeground(Color.WHITE);
 
-        JLabel lblSub = new JLabel("Thêm bạn bè vào cuộc trò chuyện chung");
+        JLabel lblSub = new JLabel("Thêm ít nhất 1 thành viên khác để bắt đầu cuộc trò chuyện nhóm");
         lblSub.setFont(UserUITheme.FONT_SMALL);
         lblSub.setForeground(new Color(185, 205, 230));
 
@@ -159,30 +181,49 @@ public class CreateGroupDialog extends JDialog {
         bodyPanel.add(lblGroupName);
         bodyPanel.add(Box.createVerticalStrut(6));
 
-        txtGroupName = UserUITheme.createTextField("Nhập tên nhóm (ví dụ: Nhóm Đồ án Java)...");
+        txtGroupName = UserUITheme.createTextField(GROUP_NAME_PLACEHOLDER);
         txtGroupName.setMaximumSize(new Dimension(Integer.MAX_VALUE, 38));
         txtGroupName.setAlignmentX(Component.LEFT_ALIGNMENT);
         bodyPanel.add(txtGroupName);
         bodyPanel.add(Box.createVerticalStrut(14));
 
         // 2.2. Chọn thành viên
-        JLabel lblMembers = new JLabel("Chọn thành viên (tối thiểu 1 bạn bè) *");
+        JLabel lblMembers = new JLabel("Chọn thành viên (bắt buộc tối thiểu 1 người khác) *");
         lblMembers.setFont(UserUITheme.FONT_BODY_BOLD);
         lblMembers.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
         lblMembers.setAlignmentX(Component.LEFT_ALIGNMENT);
         bodyPanel.add(lblMembers);
         bodyPanel.add(Box.createVerticalStrut(6));
 
-        // Thanh tìm kiếm nhanh bạn bè
-        txtSearchFriend = UserUITheme.createTextField("Tìm bạn bè trong danh bạ...");
-        txtSearchFriend.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
-        txtSearchFriend.setAlignmentX(Component.LEFT_ALIGNMENT);
+        // Thanh tìm kiếm bạn bè + nút thêm nhanh theo @username
+        JPanel searchRow = new JPanel(new BorderLayout(8, 0));
+        searchRow.setOpaque(false);
+        searchRow.setMaximumSize(new Dimension(Integer.MAX_VALUE, 36));
+        searchRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
+        txtSearchFriend = UserUITheme.createTextField(SEARCH_PLACEHOLDER);
         txtSearchFriend.getDocument().addDocumentListener(new DocumentListener() {
             @Override public void insertUpdate(DocumentEvent e) { filterFriends(); }
             @Override public void removeUpdate(DocumentEvent e) { filterFriends(); }
             @Override public void changedUpdate(DocumentEvent e) { filterFriends(); }
         });
-        bodyPanel.add(txtSearchFriend);
+        txtSearchFriend.addActionListener(e -> lookupAndAddUsername());
+        searchRow.add(txtSearchFriend, BorderLayout.CENTER);
+
+        btnLookupUsername = new JButton("+ Thêm @user");
+        btnLookupUsername.setFont(UserUITheme.FONT_SMALL_BOLD);
+        btnLookupUsername.setForeground(UserUITheme.COLOR_PRIMARY);
+        btnLookupUsername.setBackground(new Color(235, 243, 255));
+        btnLookupUsername.setFocusPainted(false);
+        btnLookupUsername.setBorderPainted(false);
+        btnLookupUsername.setCursor(new Cursor(Cursor.HAND_CURSOR));
+        btnLookupUsername.setBorder(new EmptyBorder(6, 10, 6, 10));
+        btnLookupUsername.setToolTipText("Tìm theo tên đăng nhập (@username) để thêm thành viên chưa kết bạn");
+        btnLookupUsername.setVisible(UserSession.getInstance().isLoggedIn());
+        btnLookupUsername.addActionListener(e -> lookupAndAddUsername());
+        searchRow.add(btnLookupUsername, BorderLayout.EAST);
+
+        bodyPanel.add(searchRow);
         bodyPanel.add(Box.createVerticalStrut(6));
 
         // Thanh công cụ chọn nhanh + Đếm
@@ -215,28 +256,39 @@ public class CreateGroupDialog extends JDialog {
         bodyPanel.add(toolRow);
         bodyPanel.add(Box.createVerticalStrut(6));
 
-        // Danh sách bạn bè
-        JPanel membersListPanel = new JPanel();
+        // Danh sách bạn bè / ứng viên
+        membersListPanel = new JPanel();
         membersListPanel.setLayout(new BoxLayout(membersListPanel, BoxLayout.Y_AXIS));
         membersListPanel.setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
 
-        for (String friend : availableFriends) {
-            FriendCheckItem item = new FriendCheckItem(friend);
-            checkItems.add(item);
-            membersListPanel.add(item);
+        if (availableFriends.isEmpty()) {
+            JPanel emptyBox = new JPanel(new GridBagLayout());
+            emptyBox.setOpaque(false);
+            emptyBox.setBorder(new EmptyBorder(24, 12, 24, 12));
+            JLabel lblEmpty = new JLabel("Chưa có bạn bè. Hãy nhập @username phía trên rồi bấm \"+ Thêm @user\".");
+            lblEmpty.setFont(UserUITheme.FONT_SMALL);
+            lblEmpty.setForeground(UserUITheme.COLOR_TEXT_MUTED);
+            emptyBox.add(lblEmpty);
+            membersListPanel.add(emptyBox);
+        } else {
+            for (String friend : availableFriends) {
+                FriendCheckItem item = new FriendCheckItem(friend);
+                checkItems.add(item);
+                membersListPanel.add(item);
+            }
         }
 
         JScrollPane scrollPane = new JScrollPane(membersListPanel);
         scrollPane.setBorder(BorderFactory.createLineBorder(UserUITheme.COLOR_BORDER));
-        scrollPane.setPreferredSize(new Dimension(450, 160));
-        scrollPane.setMaximumSize(new Dimension(Integer.MAX_VALUE, 160));
+        scrollPane.setPreferredSize(new Dimension(460, 175));
+        scrollPane.setMaximumSize(new Dimension(Integer.MAX_VALUE, 175));
         scrollPane.setAlignmentX(Component.LEFT_ALIGNMENT);
         scrollPane.getVerticalScrollBar().setUnitIncrement(12);
         bodyPanel.add(scrollPane);
         bodyPanel.add(Box.createVerticalStrut(12));
 
-        // 2.3. Tùy chọn bảo mật mã hóa
-        chkEncrypted = new JCheckBox("Bật mã hóa đầu cuối (End-to-End Encryption)", true);
+        // 2.3. Tùy chọn bảo mật mã hóa E2EE
+        chkEncrypted = new JCheckBox("Bật mã hóa đầu cuối (End-to-End Encryption — AES-256-GCM)", true);
         chkEncrypted.setFont(UserUITheme.FONT_BODY_BOLD);
         chkEncrypted.setForeground(UserUITheme.COLOR_PRIMARY);
         chkEncrypted.setOpaque(false);
@@ -245,7 +297,7 @@ public class CreateGroupDialog extends JDialog {
         bodyPanel.add(chkEncrypted);
         bodyPanel.add(Box.createVerticalStrut(3));
 
-        JLabel lblEncNote = new JLabel("Bảo vệ nội dung tin nhắn giữa các thành viên trong nhóm");
+        JLabel lblEncNote = new JLabel("Sinh khóa nhóm AES-256 bọc riêng bằng RSA-2048 cho từng thành viên");
         lblEncNote.setFont(UserUITheme.FONT_SMALL);
         lblEncNote.setForeground(UserUITheme.COLOR_TEXT_SECONDARY);
         lblEncNote.setBorder(new EmptyBorder(0, 24, 0, 0));
@@ -278,6 +330,82 @@ public class CreateGroupDialog extends JDialog {
         add(footer, BorderLayout.SOUTH);
     }
 
+    private void lookupAndAddUsername() {
+        if (!UserSession.getInstance().isLoggedIn()) {
+            return;
+        }
+        String raw = txtSearchFriend.getText().trim();
+        if (raw.isEmpty() || raw.equals(SEARCH_PLACEHOLDER)) {
+            lblError.setText("⚠️ Nhập tên đăng nhập (@username) muốn thêm vào nhóm.");
+            txtSearchFriend.requestFocus();
+            return;
+        }
+        String candidateUsername = raw.replaceFirst("^@", "").trim();
+        if (candidateUsername.isEmpty()) {
+            return;
+        }
+        String currentUsername = UserSession.getInstance().getCurrentUsername();
+        if (currentUsername != null && currentUsername.equalsIgnoreCase(candidateUsername)) {
+            lblError.setText("⚠️ Bạn đã tự động là Quản trị viên của nhóm, hãy chọn thành viên khác.");
+            return;
+        }
+
+        // Nếu đã có trong danh sách thì chỉ cần chọn sẵn
+        for (FriendCheckItem item : checkItems) {
+            String extracted = GroupDAO.extractUsername(item.friendName);
+            if (extracted != null && extracted.equalsIgnoreCase(candidateUsername)) {
+                item.setSelected(true);
+                item.setVisible(true);
+                txtSearchFriend.setText("");
+                filterFriends();
+                updateCount();
+                return;
+            }
+        }
+
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        btnLookupUsername.setEnabled(false);
+        lblError.setText(" ");
+
+        SwingWorker<GroupDAO.MemberKeyTarget, Void> worker = new SwingWorker<>() {
+            @Override
+            protected GroupDAO.MemberKeyTarget doInBackground() throws Exception {
+                return groupDAO.findSelectableUserByUsername(currentUserId, candidateUsername);
+            }
+
+            @Override
+            protected void done() {
+                btnLookupUsername.setEnabled(true);
+                try {
+                    GroupDAO.MemberKeyTarget found = get();
+                    if (found == null) {
+                        lblError.setText("⚠️ Không tìm thấy người dùng @" + candidateUsername + " hợp lệ.");
+                        return;
+                    }
+                    String entry = found.getDisplayName() + " (@" + found.getUsername() + ")";
+                    if (checkItems.isEmpty()) {
+                        membersListPanel.removeAll();
+                    }
+                    FriendCheckItem newItem = new FriendCheckItem(entry);
+                    newItem.setSelected(true);
+                    checkItems.add(0, newItem);
+                    membersListPanel.add(newItem, 0);
+                    txtSearchFriend.setText("");
+                    filterFriends();
+                    membersListPanel.revalidate();
+                    membersListPanel.repaint();
+                    updateCount();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    lblError.setText("⚠️ Lỗi tìm người dùng: " + (cause != null ? cause.getMessage() : ex.getMessage()));
+                }
+            }
+        };
+        worker.execute();
+    }
+
     private void styleMiniLink(JButton btn) {
         btn.setFont(UserUITheme.FONT_SMALL);
         btn.setForeground(UserUITheme.COLOR_PRIMARY);
@@ -298,13 +426,18 @@ public class CreateGroupDialog extends JDialog {
     }
 
     private void filterFriends() {
-        String kw = txtSearchFriend.getText().trim().toLowerCase();
-        if (kw.equals("tìm bạn bè trong danh bạ...")) kw = "";
+        String kw = txtSearchFriend.getText().trim();
+        if (kw.equals(SEARCH_PLACEHOLDER)) kw = "";
+        String normKw = normalizeVietnamese(kw);
 
         for (FriendCheckItem item : checkItems) {
-            boolean visible = kw.isEmpty() || item.friendName.toLowerCase().contains(kw);
+            boolean visible = normKw.isEmpty()
+                    || item.friendName.toLowerCase(Locale.ROOT).contains(kw.toLowerCase(Locale.ROOT))
+                    || normalizeVietnamese(item.friendName).contains(normKw);
             item.setVisible(visible);
         }
+        membersListPanel.revalidate();
+        membersListPanel.repaint();
     }
 
     private void updateCount() {
@@ -318,47 +451,169 @@ public class CreateGroupDialog extends JDialog {
 
     private void handleCreateGroup() {
         String name = txtGroupName.getText().trim();
-        String placeholder = "Nhập tên nhóm (ví dụ: Nhóm Đồ án Java)...";
-        if (name.isEmpty() || name.equals(placeholder)) {
+        if (name.isEmpty() || name.equals(GROUP_NAME_PLACEHOLDER)) {
             lblError.setText("⚠️ Vui lòng nhập tên nhóm chat!");
+            txtGroupName.requestFocus();
+            return;
+        }
+        if (name.length() > 100) {
+            lblError.setText("⚠️ Tên nhóm chat tối đa 100 ký tự!");
             txtGroupName.requestFocus();
             return;
         }
 
         selectedMembers.clear();
+        String currentUsername = UserSession.getInstance().getCurrentUsername();
         for (FriendCheckItem item : checkItems) {
             if (item.isSelected()) {
+                String extracted = GroupDAO.extractUsername(item.friendName);
+                if (currentUsername != null && extracted != null && extracted.equalsIgnoreCase(currentUsername)) {
+                    continue;
+                }
                 selectedMembers.add(item.friendName);
             }
         }
 
         if (selectedMembers.isEmpty()) {
-            lblError.setText("⚠️ Vui lòng chọn ít nhất 1 thành viên tham gia!");
+            lblError.setText("⚠️ Bắt buộc chọn tối thiểu 1 thành viên khác tham gia nhóm!");
             return;
         }
 
-        groupCreated = true;
-        createdGroupName = name;
-        isEncrypted = chkEncrypted.isSelected();
+        boolean encryptedChoice = chkEncrypted.isSelected();
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
 
-        if (listener != null) {
-            listener.onGroupCreated(createdGroupName, selectedMembers, isEncrypted);
+        // Chế độ preview không đăng nhập (TestScreens)
+        if (currentUserId <= 0) {
+            groupCreated = true;
+            createdGroupName = name;
+            isEncrypted = encryptedChoice;
+            if (listener != null) {
+                listener.onGroupCreated(createdGroupName, selectedMembers, isEncrypted);
+            }
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Nhóm \"" + createdGroupName + "\" đã được tạo thành công với " + selectedMembers.size() + " thành viên!",
+                    "Tạo nhóm thành công",
+                    JOptionPane.INFORMATION_MESSAGE
+            );
+            dispose();
+            return;
         }
 
-        JOptionPane.showMessageDialog(
-                this,
-                "🎉 Nhóm \"" + createdGroupName + "\" đã được tạo thành công với " + selectedMembers.size() + " thành viên!",
-                "Tạo nhóm thành công",
-                JOptionPane.INFORMATION_MESSAGE
-        );
+        // Chế độ chạy thật với PostgreSQL + E2EE + Socket GROUP_EVENT
+        setBusy(true);
+        final List<String> entriesSnapshot = new ArrayList<>(selectedMembers);
+        ChatClient client = UserSession.getInstance().getChatClient();
+        final Set<Long> onlineSnapshot = (client != null && client.isConnected())
+                ? client.getOnlineUserIds()
+                : Collections.emptySet();
 
-        dispose();
+        SwingWorker<GroupDAO.GroupMutationResult, Void> worker = new SwingWorker<>() {
+            @Override
+            protected GroupDAO.GroupMutationResult doInBackground() throws Exception {
+                List<Long> memberIds = groupDAO.resolveUserIdsFromEntries(entriesSnapshot);
+                memberIds.removeIf(id -> id == null || id <= 0 || id == currentUserId);
+                if (memberIds.isEmpty()) {
+                    throw new IllegalArgumentException(
+                            "Không tìm thấy thành viên hợp lệ nào trong cơ sở dữ liệu (yêu cầu tối thiểu 1 thành viên khác).");
+                }
+
+                GroupDAO.GroupMutationResult result = groupDAO.createGroup(
+                        currentUserId, name, memberIds, encryptedChoice, onlineSnapshot);
+
+                // Bắn sự kiện GROUP_EVENT (GROUP_CREATED) qua Socket tới các thành viên
+                ChatClient activeClient = UserSession.getInstance().getChatClient();
+                if (activeClient != null && activeClient.isConnected() && result.getConversation() != null) {
+                    activeClient.sendGroupEvent(
+                            result.getConversation().getGroupId(),
+                            name,
+                            SocketProtocol.GroupAction.GROUP_CREATED,
+                            result.getAffectedUserIds(),
+                            "Nhóm \"" + name + "\" vừa được tạo"
+                                    + (encryptedChoice ? " (Mã hóa đầu cuối E2EE)" : "")
+                    );
+                }
+                return result;
+            }
+
+            @Override
+            protected void done() {
+                setBusy(false);
+                try {
+                    GroupDAO.GroupMutationResult result = get();
+                    createdConversation = result.getConversation();
+                    groupCreated = true;
+                    createdGroupName = name;
+                    isEncrypted = encryptedChoice;
+
+                    if (listener != null) {
+                        listener.onGroupCreated(createdGroupName, selectedMembers, isEncrypted);
+                    }
+
+                    StringBuilder msg = new StringBuilder();
+                    msg.append("Nhóm \"").append(createdGroupName).append("\" đã được tạo thành công với ")
+                            .append(createdConversation != null ? createdConversation.getGroupMembers().size() : selectedMembers.size() + 1)
+                            .append(" thành viên (bạn là Admin nhóm)!");
+                    if (encryptedChoice) {
+                        msg.append("\nĐã kích hoạt mã hóa đầu cuối E2EE (AES-256-GCM, khóa v")
+                                .append(result.getKeyVersion() != null ? result.getKeyVersion() : 1)
+                                .append(").");
+                        if (!result.getMissingPublicKeyUsernames().isEmpty()) {
+                            msg.append("\n\nLưu ý: Các thành viên chưa đăng nhập lần đầu nên chưa có khóa công khai RSA: @")
+                                    .append(String.join(", @", result.getMissingPublicKeyUsernames()))
+                                    .append(".\nKhóa nhóm sẽ tự động được đồng bộ sau khi họ đăng nhập.");
+                        }
+                    }
+
+                    JOptionPane.showMessageDialog(
+                            CreateGroupDialog.this,
+                            msg.toString(),
+                            "Tạo nhóm thành công",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                    dispose();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String detail = (cause != null && cause.getMessage() != null) ? cause.getMessage() : ex.getMessage();
+                    lblError.setText("⚠️ " + detail);
+                    JOptionPane.showMessageDialog(
+                            CreateGroupDialog.this,
+                            "Không thể tạo nhóm chat:\n" + detail,
+                            "Lỗi tạo nhóm",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void setBusy(boolean busy) {
+        btnCreate.setEnabled(!busy);
+        btnCancel.setEnabled(!busy);
+        txtGroupName.setEnabled(!busy);
+        txtSearchFriend.setEnabled(!busy);
+        btnLookupUsername.setEnabled(!busy);
+        chkEncrypted.setEnabled(!busy);
+        btnCreate.setText(busy ? "Đang tạo nhóm..." : "Tạo nhóm ngay");
+    }
+
+    private static String normalizeVietnamese(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return Normalizer.normalize(text, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+                .toLowerCase(Locale.ROOT);
     }
 
     public boolean isGroupCreated() { return groupCreated; }
     public String getCreatedGroupName() { return createdGroupName; }
     public List<String> getSelectedMembers() { return selectedMembers; }
     public boolean isEncrypted() { return isEncrypted; }
+    public ChatDataModels.Conversation getCreatedConversation() { return createdConversation; }
 
     /**
      * Dòng hiển thị bạn bè với Checkbox + Avatar + Tên

@@ -101,6 +101,12 @@ public class ChatMessageBubble extends JPanel {
         footerRow.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         String timeStr = message.getTimestamp() != null ? message.getTimestamp() : "";
+        if (message.isEncrypted()) {
+            JLabel lblEnc = new JLabel(ChatIcons.createLockIcon(10, new Color(16, 185, 129)));
+            String verText = message.getKeyVersion() != null ? (" (khóa v" + message.getKeyVersion() + ")") : "";
+            lblEnc.setToolTipText("Tin nhắn được mã hóa đầu cuối AES-256-GCM" + verText);
+            footerRow.add(lblEnc);
+        }
         JLabel lblTime = new JLabel(timeStr);
         lblTime.setFont(new Font(UserUITheme.FONT_FAMILY, Font.PLAIN, 11));
         lblTime.setForeground(new Color(148, 163, 184));

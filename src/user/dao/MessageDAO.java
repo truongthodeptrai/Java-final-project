@@ -2,13 +2,17 @@ package user.dao;
 
 import common.DBConnection;
 import user.ChatDataModels;
+import user.service.GroupEncryptionService;
+import user.service.UserSession;
 
+import java.security.PrivateKey;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
+import java.text.Normalizer;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
@@ -20,6 +24,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -56,6 +61,16 @@ public class MessageDAO {
      */
     public List<ChatDataModels.Conversation> getUserConversations(long currentUserId, Set<Long> onlineUserIds)
             throws SQLException {
+        return getUserConversations(currentUserId, onlineUserIds, UserSession.getInstance().getPrivateKey());
+    }
+
+    /**
+     * Tải toàn bộ danh sách hội thoại 1-1 và nhóm chat thật của {@code currentUserId},
+     * tự động giải mã preview tin nhắn cuối của nhóm E2EE bằng {@code userPrivateKey}.
+     */
+    public List<ChatDataModels.Conversation> getUserConversations(
+            long currentUserId, Set<Long> onlineUserIds, PrivateKey userPrivateKey)
+            throws SQLException {
         if (currentUserId <= 0) {
             return Collections.emptyList();
         }
@@ -64,7 +79,7 @@ public class MessageDAO {
 
         try (Connection conn = DBConnection.getConnection()) {
             result.addAll(loadDirectConversations(conn, currentUserId, onlineSet));
-            result.addAll(loadGroupConversations(conn, currentUserId, onlineSet));
+            result.addAll(loadGroupConversations(conn, currentUserId, onlineSet, userPrivateKey));
         }
 
         result.sort((a, b) -> {
@@ -181,18 +196,19 @@ public class MessageDAO {
     }
 
     private List<ChatDataModels.Conversation> loadGroupConversations(
-            Connection conn, long currentUserId, Set<Long> onlineSet) throws SQLException {
+            Connection conn, long currentUserId, Set<Long> onlineSet, PrivateKey userPrivateKey) throws SQLException {
         String sql = "SELECT g.id AS group_id, g.name AS group_name, g.is_encrypted, g.created_at, "
                 + "       lm.id AS last_msg_id, lm.sender_id AS last_sender_id, "
                 + "       s.full_name AS last_sender_name, s.username AS last_sender_username, "
                 + "       lm.content AS last_content, lm.is_encrypted AS last_msg_encrypted, "
+                + "       lm.iv AS last_iv, lm.key_version AS last_key_version, "
                 + "       lm.sent_at AS last_sent_at, "
                 + "       COALESCE(lm.sent_at, cc.cleared_at, g.created_at) AS sort_at "
                 + "FROM group_members gm "
                 + "JOIN chat_groups g ON g.id = gm.group_id "
                 + "LEFT JOIN conversation_clears cc ON cc.user_id = ? AND cc.group_id = g.id "
                 + "LEFT JOIN LATERAL ( "
-                + "    SELECT m.id, m.sender_id, m.content, m.is_encrypted, m.sent_at "
+                + "    SELECT m.id, m.sender_id, m.content, m.is_encrypted, m.iv, m.key_version, m.sent_at "
                 + "    FROM messages m "
                 + "    WHERE m.group_id = g.id "
                 + "      AND (cc.cleared_at IS NULL OR m.sent_at > cc.cleared_at) "
@@ -209,6 +225,7 @@ public class MessageDAO {
 
         List<ChatDataModels.Conversation> list = new ArrayList<>();
         Map<Long, ChatDataModels.Conversation> groupMap = new HashMap<>();
+        boolean keysPreloaded = false;
 
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
             ps.setLong(1, currentUserId);
@@ -228,13 +245,27 @@ public class MessageDAO {
                     String lastSenderUsername = rs.getString("last_sender_username");
                     String lastContent = rs.getString("last_content");
                     boolean lastMsgEncrypted = rs.getBoolean("last_msg_encrypted");
+                    String lastIv = rs.getString("last_iv");
+                    int rawKv = rs.getInt("last_key_version");
+                    Integer lastKeyVersion = rs.wasNull() ? null : rawKv;
                     Timestamp lastSentAt = rs.getTimestamp("last_sent_at");
                     Timestamp sortAt = rs.getTimestamp("sort_at");
 
                     String preview;
                     String timeLabel;
                     if (hasLastMsg) {
-                        String body = lastMsgEncrypted ? "[Tin nhắn được mã hóa]" : safeString(lastContent);
+                        String body;
+                        if (lastMsgEncrypted) {
+                            if (userPrivateKey != null && !keysPreloaded) {
+                                GroupEncryptionService.getInstance().preloadAllGroupKeysForUser(currentUserId, userPrivateKey);
+                                keysPreloaded = true;
+                            }
+                            String decrypted = GroupEncryptionService.getInstance().decryptGroupMessage(
+                                    groupId, currentUserId, userPrivateKey, lastContent, lastIv, lastKeyVersion);
+                            body = decrypted != null ? decrypted : "[Tin nhắn được mã hóa]";
+                        } else {
+                            body = safeString(lastContent);
+                        }
                         String prefix;
                         if (lastSenderId == currentUserId) {
                             prefix = "Bạn: ";
@@ -414,9 +445,19 @@ public class MessageDAO {
     }
 
     /**
-     * Tải toàn bộ lịch sử tin nhắn nhóm {@code groupId} còn hiển thị đối với {@code currentUserId}.
+     * Tải toàn bộ lịch sử tin nhắn nhóm {@code groupId} còn hiển thị đối với {@code currentUserId},
+     * tự động giải mã tin nhắn E2EE bằng {@link PrivateKey} trong {@link UserSession}.
      */
     public List<ChatDataModels.ChatMessage> getGroupMessages(long currentUserId, long groupId)
+            throws SQLException {
+        return getGroupMessages(currentUserId, groupId, UserSession.getInstance().getPrivateKey());
+    }
+
+    /**
+     * Tải toàn bộ lịch sử tin nhắn nhóm {@code groupId} và tự động giải mã tin nhắn E2EE bằng {@code userPrivateKey}.
+     */
+    public List<ChatDataModels.ChatMessage> getGroupMessages(
+            long currentUserId, long groupId, PrivateKey userPrivateKey)
             throws SQLException {
         if (currentUserId <= 0 || groupId <= 0) {
             return Collections.emptyList();
@@ -450,6 +491,9 @@ public class MessageDAO {
                 }
             }
         }
+
+        GroupEncryptionService.getInstance().decryptMessagesInPlace(
+                groupId, currentUserId, userPrivateKey, messages);
         return messages;
     }
 
@@ -763,47 +807,46 @@ public class MessageDAO {
     }
 
     /**
-     * Tìm kiếm chuỗi tin nhắn không phân biệt dấu trong lịch sử chat nhóm {@code groupId} (U11f).
+     * Tìm kiếm chuỗi tin nhắn không phân biệt dấu trong lịch sử chat nhóm {@code groupId} (U11f),
+     * hỗ trợ tự giải mã tin nhắn nhóm E2EE bằng {@link PrivateKey} trong {@link UserSession}.
      */
     public List<Long> searchGroupMessageIds(long currentUserId, long groupId, String keyword)
+            throws SQLException {
+        return searchGroupMessageIds(currentUserId, groupId, keyword, UserSession.getInstance().getPrivateKey());
+    }
+
+    /**
+     * Tìm kiếm chuỗi tin nhắn trong lịch sử chat nhóm {@code groupId} (gồm cả tin nhắn thường và E2EE đã giải mã).
+     */
+    public List<Long> searchGroupMessageIds(
+            long currentUserId, long groupId, String keyword, PrivateKey userPrivateKey)
             throws SQLException {
         if (currentUserId <= 0 || groupId <= 0 || keyword == null || keyword.trim().isEmpty()) {
             return Collections.emptyList();
         }
         String kw = keyword.trim();
-        String sql = "SELECT m.id "
-                + "FROM messages m "
-                + "LEFT JOIN conversation_clears cc ON cc.user_id = ? AND cc.group_id = m.group_id "
-                + "WHERE m.group_id = ? "
-                + "  AND m.is_encrypted = FALSE "
-                + "  AND EXISTS (SELECT 1 FROM group_members gm WHERE gm.group_id = m.group_id AND gm.user_id = ?) "
-                + "  AND (cc.cleared_at IS NULL OR m.sent_at > cc.cleared_at) "
-                + "  AND NOT EXISTS ( "
-                + "      SELECT 1 FROM message_deletions md "
-                + "      WHERE md.message_id = m.id AND md.user_id = ? "
-                + "  ) "
-                + "  AND f_unaccent(lower(m.content)) LIKE '%' || f_unaccent(lower(?)) || '%' "
-                + "ORDER BY m.sent_at ASC, m.id ASC";
+        String normKw = normalizeVietnamese(kw);
 
+        List<ChatDataModels.ChatMessage> allMessages = getGroupMessages(currentUserId, groupId, userPrivateKey);
         List<Long> ids = new ArrayList<>();
-        try (Connection conn = DBConnection.getConnection();
-             PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setLong(1, currentUserId);
-            ps.setLong(2, groupId);
-            ps.setLong(3, currentUserId);
-            ps.setLong(4, currentUserId);
-            ps.setString(5, kw);
-            try (ResultSet rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    ids.add(rs.getLong("id"));
-                }
+        for (ChatDataModels.ChatMessage msg : allMessages) {
+            if (msg.isEncrypted() && !msg.isDecrypted()) {
+                continue;
+            }
+            String content = msg.getContent();
+            if (content == null || content.isEmpty()) {
+                continue;
+            }
+            if (content.toLowerCase(Locale.ROOT).contains(kw.toLowerCase(Locale.ROOT))
+                    || (!normKw.isEmpty() && normalizeVietnamese(content).contains(normKw))) {
+                ids.add(msg.getDbId());
             }
         }
         return ids;
     }
 
     /**
-     * Tìm kiếm chuỗi tin nhắn toàn cục trên mọi cuộc trò chuyện (1-1 và/hoặc nhóm) của {@code currentUserId} (U11g).
+     * Tìm kiếm chuỗi tin nhắn toàn cục trên mọi cuộc trò chuyện (1-1 và/hoặc nhóm, gồm cả nhóm E2EE) của {@code currentUserId} (U11g).
      *
      * @param currentUserId ID người dùng hiện tại.
      * @param keyword       từ khóa tìm kiếm (hỗ trợ tiếng Việt có dấu và không dấu).
@@ -813,6 +856,15 @@ public class MessageDAO {
      */
     public List<ChatDataModels.GlobalSearchResult> searchMessagesGlobal(
             long currentUserId, String keyword, int filterType, Set<Long> onlineUserIds) throws SQLException {
+        return searchMessagesGlobal(currentUserId, keyword, filterType, onlineUserIds, UserSession.getInstance().getPrivateKey());
+    }
+
+    /**
+     * Tìm kiếm chuỗi tin nhắn toàn cục kèm {@link PrivateKey} để tự giải mã và khớp từ khóa trong tin nhắn nhóm E2EE (U11g + U12g).
+     */
+    public List<ChatDataModels.GlobalSearchResult> searchMessagesGlobal(
+            long currentUserId, String keyword, int filterType, Set<Long> onlineUserIds, PrivateKey userPrivateKey)
+            throws SQLException {
         if (currentUserId <= 0 || keyword == null || keyword.trim().isEmpty()) {
             return Collections.emptyList();
         }
@@ -826,6 +878,9 @@ public class MessageDAO {
             }
             if (filterType == 0 || filterType == 2) {
                 results.addAll(searchGlobalGroup(conn, currentUserId, kw));
+                if (userPrivateKey != null) {
+                    results.addAll(searchGlobalEncryptedGroup(conn, currentUserId, kw, userPrivateKey));
+                }
             }
         }
 
@@ -1016,6 +1071,125 @@ public class MessageDAO {
             }
         }
         return list;
+    }
+
+    /**
+     * Giải mã phía Client các tin nhắn nhóm E2EE của {@code currentUserId} bằng {@link PrivateKey}
+     * rồi khớp từ khóa tiếng Việt không dấu (U11g + U12g).
+     */
+    private List<ChatDataModels.GlobalSearchResult> searchGlobalEncryptedGroup(
+            Connection conn, long currentUserId, String keyword, PrivateKey userPrivateKey) throws SQLException {
+        GroupEncryptionService encryptionService = GroupEncryptionService.getInstance();
+        encryptionService.preloadAllGroupKeysForUser(currentUserId, userPrivateKey);
+
+        String sql = "SELECT m.id, m.sender_id, m.group_id, m.content, m.iv, m.key_version, m.sent_at, "
+                + "       s.full_name AS sender_full_name, s.username AS sender_username, "
+                + "       g.name AS group_name, g.is_encrypted AS group_encrypted "
+                + "FROM messages m "
+                + "JOIN users s ON s.id = m.sender_id "
+                + "JOIN chat_groups g ON g.id = m.group_id "
+                + "JOIN group_members gm ON gm.group_id = g.id AND gm.user_id = ? "
+                + "LEFT JOIN conversation_clears cc ON cc.user_id = ? AND cc.group_id = g.id "
+                + "WHERE m.group_id IS NOT NULL "
+                + "  AND m.is_encrypted = TRUE "
+                + "  AND (cc.cleared_at IS NULL OR m.sent_at > cc.cleared_at) "
+                + "  AND NOT EXISTS ( "
+                + "      SELECT 1 FROM message_deletions md "
+                + "      WHERE md.message_id = m.id AND md.user_id = ? "
+                + "  ) "
+                + "ORDER BY m.sent_at DESC, m.id DESC "
+                + "LIMIT 2000";
+
+        String lowerKw = keyword.toLowerCase(Locale.ROOT);
+        String normKw = normalizeVietnamese(keyword);
+        List<ChatDataModels.GlobalSearchResult> list = new ArrayList<>();
+        Map<Long, ChatDataModels.Conversation> convCache = new HashMap<>();
+
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, currentUserId);
+            ps.setLong(2, currentUserId);
+            ps.setLong(3, currentUserId);
+
+            try (ResultSet rs = ps.executeQuery()) {
+                while (rs.next()) {
+                    long groupId = rs.getLong("group_id");
+                    String ciphertext = rs.getString("content");
+                    String iv = rs.getString("iv");
+                    int rawKv = rs.getInt("key_version");
+                    Integer keyVersion = rs.wasNull() ? null : rawKv;
+
+                    String plaintext = encryptionService.decryptGroupMessage(
+                            groupId, currentUserId, userPrivateKey, ciphertext, iv, keyVersion);
+                    if (plaintext == null || plaintext.isEmpty()) {
+                        continue;
+                    }
+
+                    boolean matched = plaintext.toLowerCase(Locale.ROOT).contains(lowerKw)
+                            || (!normKw.isEmpty() && normalizeVietnamese(plaintext).contains(normKw));
+                    if (!matched) {
+                        continue;
+                    }
+
+                    String groupName = rs.getString("group_name");
+                    boolean groupEncrypted = rs.getBoolean("group_encrypted");
+                    ChatDataModels.Conversation conv = convCache.computeIfAbsent(groupId, id -> {
+                        ChatDataModels.Conversation c = new ChatDataModels.Conversation(
+                                ChatDataModels.Conversation.groupKey(groupId),
+                                groupName,
+                                "Nhóm chat",
+                                "",
+                                "",
+                                0,
+                                true,
+                                true,
+                                groupEncrypted
+                        );
+                        c.setDbId(groupId);
+                        c.setGroupId(groupId);
+                        return c;
+                    });
+
+                    long msgId = rs.getLong("id");
+                    long senderId = rs.getLong("sender_id");
+                    String senderFullName = rs.getString("sender_full_name");
+                    String senderUsername = rs.getString("sender_username");
+                    String senderName = (senderFullName != null && !senderFullName.isBlank())
+                            ? senderFullName : senderUsername;
+                    Timestamp sentAt = rs.getTimestamp("sent_at");
+
+                    ChatDataModels.ChatMessage msg = new ChatDataModels.ChatMessage(
+                            msgId,
+                            senderId,
+                            -1L,
+                            groupId,
+                            senderName,
+                            plaintext,
+                            formatMessageTime(sentAt),
+                            sentAt,
+                            senderId == currentUserId,
+                            true,
+                            iv,
+                            keyVersion
+                    );
+                    msg.setDecrypted(true);
+                    list.add(new ChatDataModels.GlobalSearchResult(conv, msg, -1, plaintext));
+
+                    if (list.size() >= MAX_GLOBAL_SEARCH_RESULTS) {
+                        break;
+                    }
+                }
+            }
+        }
+        return list;
+    }
+
+    private static String normalizeVietnamese(String text) {
+        if (text == null || text.isEmpty()) return "";
+        return Normalizer.normalize(text, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D')
+                .toLowerCase(Locale.ROOT);
     }
 
     // =========================================================================

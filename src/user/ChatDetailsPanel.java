@@ -30,6 +30,7 @@ public class ChatDetailsPanel extends JPanel {
         void onReportSpam(ChatDataModels.Conversation conversation);
         void onClearHistory(ChatDataModels.Conversation conversation);
         void onManageGroup(ChatDataModels.Conversation conversation);
+        default void onLeaveGroup(ChatDataModels.Conversation conversation) {}
     }
 
     private DetailsListener listener;
@@ -602,7 +603,9 @@ public class ChatDetailsPanel extends JPanel {
                         JOptionPane.WARNING_MESSAGE
                 );
                 if (confirm == JOptionPane.YES_OPTION) {
-                    JOptionPane.showMessageDialog(this, "Bạn đã rời khỏi nhóm thành công.", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+                    if (listener != null) {
+                        listener.onLeaveGroup(currentConversation);
+                    }
                 }
             });
             section.add(btnLeave);

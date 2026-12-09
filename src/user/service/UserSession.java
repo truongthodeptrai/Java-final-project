@@ -48,6 +48,7 @@ public final class UserSession {
         this.currentUser = user;
         this.privateKey = unlockedPrivateKey;
         this.chatClient = client;
+        GroupEncryptionService.getInstance().clearCache();
     }
 
     /**
@@ -120,6 +121,7 @@ public final class UserSession {
         this.chatClient = null;
         this.privateKey = null;
         this.currentUser = null;
+        GroupEncryptionService.getInstance().clearCache();
 
         if (client != null) {
             client.clearListeners();

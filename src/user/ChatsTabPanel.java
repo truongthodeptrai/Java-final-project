@@ -465,6 +465,23 @@ public class ChatsTabPanel extends JPanel {
         renderList();
     }
 
+    /**
+     * Xóa một hội thoại khỏi danh sách hiển thị (khi người dùng rời nhóm hoặc bị xóa khỏi nhóm).
+     *
+     * @return hội thoại đang được chọn mới (nếu còn), hoặc {@code null} nếu danh sách trống.
+     */
+    public ChatDataModels.Conversation removeConversationById(String convId) {
+        if (convId == null) {
+            return getSelectedConversation();
+        }
+        conversations.removeIf(c -> convId.equals(c.getId()));
+        if (convId.equals(selectedConversationId)) {
+            selectedConversationId = conversations.isEmpty() ? null : conversations.get(0).getId();
+        }
+        renderList();
+        return getSelectedConversation();
+    }
+
     private static String normalizeVietnamese(String text) {
         if (text == null || text.isEmpty()) return "";
         String normalized = Normalizer.normalize(text, Normalizer.Form.NFD)

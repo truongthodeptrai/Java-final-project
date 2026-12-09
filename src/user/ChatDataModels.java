@@ -196,7 +196,18 @@ public class ChatDataModels {
             }
         }
 
+        public boolean isUserAdmin(long userId) {
+            if (userId <= 0) return false;
+            for (GroupMember gm : getGroupMembers()) {
+                if (gm.getUserId() == userId) {
+                    return gm.isAdmin();
+                }
+            }
+            return false;
+        }
+
         public boolean isUserAdmin(String usernameOrDisplayName) {
+            if (usernameOrDisplayName == null || usernameOrDisplayName.isBlank()) return false;
             for (GroupMember gm : getGroupMembers()) {
                 if (gm.getUsername().equalsIgnoreCase(usernameOrDisplayName) ||
                         gm.getDisplayName().equalsIgnoreCase(usernameOrDisplayName)) {
@@ -221,6 +232,7 @@ public class ChatDataModels {
         private Timestamp sentAt;
         private boolean isSelf;
         private boolean isEncrypted;
+        private boolean decrypted;
         private String iv;
         private Integer keyVersion;
 
@@ -274,6 +286,9 @@ public class ChatDataModels {
 
         public boolean isEncrypted() { return isEncrypted; }
         public void setEncrypted(boolean encrypted) { isEncrypted = encrypted; }
+
+        public boolean isDecrypted() { return decrypted; }
+        public void setDecrypted(boolean decrypted) { this.decrypted = decrypted; }
 
         public String getIv() { return iv; }
         public void setIv(String iv) { this.iv = iv; }

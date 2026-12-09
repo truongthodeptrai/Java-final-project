@@ -556,6 +556,20 @@ public class GlobalSearchDialog extends JDialog {
             JPanel badge = createTypeBadge(conv.isGroup());
             infoLeft.add(badge);
 
+            if (msg.isEncrypted() || conv.isEncrypted()) {
+                JPanel e2eeBadge = new JPanel(new FlowLayout(FlowLayout.CENTER, 4, 1));
+                e2eeBadge.setOpaque(true);
+                e2eeBadge.setBackground(new Color(236, 253, 245));
+                e2eeBadge.setBorder(new UserUITheme.RoundedLineBorder(new Color(167, 243, 208), 6, 1));
+                JLabel lockLbl = new JLabel(ChatIcons.createLockIcon(9, new Color(5, 150, 105)));
+                JLabel e2eeLbl = new JLabel("E2EE");
+                e2eeLbl.setFont(new Font(UserUITheme.FONT_FAMILY, Font.BOLD, 9));
+                e2eeLbl.setForeground(new Color(5, 150, 105));
+                e2eeBadge.add(lockLbl);
+                e2eeBadge.add(e2eeLbl);
+                infoLeft.add(e2eeBadge);
+            }
+
             topRow.add(infoLeft, BorderLayout.WEST);
 
             JLabel lblTime = new JLabel(msg.getTimestamp() != null ? msg.getTimestamp() : "");

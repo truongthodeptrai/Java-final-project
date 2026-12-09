@@ -1,8 +1,10 @@
 package user;
 
 import common.CryptoUtil;
+import user.dao.GroupDAO;
 import user.dao.MessageDAO;
 import user.service.ChatClient;
+import user.service.GroupEncryptionService;
 import user.service.UserSession;
 
 import javax.crypto.SecretKey;
@@ -49,6 +51,7 @@ public class ChatAreaPanel extends JPanel {
 
     private final ChatAreaListener listener;
     private final MessageDAO messageDAO = new MessageDAO();
+    private final GroupDAO groupDAO = new GroupDAO();
     private final AtomicLong historyLoadSequence = new AtomicLong(0);
     private ChatDataModels.Conversation currentConversation;
 
@@ -898,7 +901,7 @@ public class ChatAreaPanel extends JPanel {
         }
 
         // Nếu tin nhắn đã được giải mã sẵn sang văn bản rõ trong bộ nhớ -> dùng trực tiếp
-        if (!encryptedMessage || !isLikelyBase64Ciphertext(trimmed)) {
+        if (!encryptedMessage || msg.isDecrypted() || !isLikelyBase64Ciphertext(trimmed)) {
             return trimmed;
         }
 
@@ -1035,15 +1038,53 @@ public class ChatAreaPanel extends JPanel {
                     }
                 } else {
                     long groupId = targetConv.getGroupId();
-                    saved = messageDAO.sendGroupMessage(
-                            currentUserId, groupId, currentDisplayName, trimmed, false, null, null);
-                    if (client != null && client.isConnected()) {
-                        String isoTs = saved.getSentAt() != null
-                                ? saved.getSentAt().toInstant().toString()
-                                : Instant.now().toString();
-                        client.sendGroupMessage(
-                                saved.getDbId(), groupId, targetConv.getTitle(), saved.getContent(),
-                                false, null, null, isoTs);
+                    boolean groupEncrypted = groupDAO.isGroupEncrypted(groupId);
+                    targetConv.setEncrypted(groupEncrypted);
+
+                    if (groupEncrypted) {
+                        PrivateKey privateKey = UserSession.getInstance().getPrivateKey();
+                        GroupEncryptionService.EncryptedGroupMessage enc = GroupEncryptionService.getInstance()
+                                .encryptGroupMessage(groupId, currentUserId, privateKey, trimmed);
+
+                        // Lưu ciphertext Base64 + IV + key_version vào PostgreSQL (messages.content không lưu plaintext)
+                        saved = messageDAO.sendGroupMessage(
+                                currentUserId,
+                                groupId,
+                                currentDisplayName,
+                                enc.getCiphertext(),
+                                true,
+                                enc.getIv(),
+                                enc.getKeyVersion()
+                        );
+                        if (client != null && client.isConnected()) {
+                            String isoTs = saved.getSentAt() != null
+                                    ? saved.getSentAt().toInstant().toString()
+                                    : Instant.now().toString();
+                            client.sendGroupMessage(
+                                    saved.getDbId(),
+                                    groupId,
+                                    targetConv.getTitle(),
+                                    enc.getCiphertext(),
+                                    true,
+                                    enc.getIv(),
+                                    enc.getKeyVersion(),
+                                    isoTs
+                            );
+                        }
+                        // Hiển thị văn bản rõ ngay tại Client người gửi sau khi đã lưu & gửi ciphertext
+                        saved.setContent(trimmed);
+                        saved.setDecrypted(true);
+                    } else {
+                        saved = messageDAO.sendGroupMessage(
+                                currentUserId, groupId, currentDisplayName, trimmed, false, null, null);
+                        if (client != null && client.isConnected()) {
+                            String isoTs = saved.getSentAt() != null
+                                    ? saved.getSentAt().toInstant().toString()
+                                    : Instant.now().toString();
+                            client.sendGroupMessage(
+                                    saved.getDbId(), groupId, targetConv.getTitle(), saved.getContent(),
+                                    false, null, null, isoTs);
+                        }
                     }
                 }
                 return saved;
@@ -1057,6 +1098,9 @@ public class ChatAreaPanel extends JPanel {
                     targetConv.setLastMessage("Bạn: " + saved.getContent());
                     targetConv.setLastMessageTime(MessageDAO.formatConversationTime(saved.getSentAt()));
                     targetConv.setLastActivityAt(saved.getSentAt());
+                    if (currentConversation == targetConv) {
+                        headerPanel.updateConversation(targetConv);
+                    }
 
                     if (listener != null) {
                         listener.onMessageSent(targetConv, saved.getContent());

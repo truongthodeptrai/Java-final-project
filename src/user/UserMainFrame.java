@@ -1,10 +1,12 @@
 package user;
 
 import server.SocketProtocol;
+import user.dao.GroupDAO;
 import user.dao.MessageDAO;
 import user.dao.SocialDAO;
 import user.dao.UserAuthDAO;
 import user.service.ChatClient;
+import user.service.GroupEncryptionService;
 import user.service.UserSession;
 
 import javax.swing.*;
@@ -14,6 +16,7 @@ import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
 import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Set;
@@ -32,6 +35,7 @@ public class UserMainFrame extends JFrame {
     private String currentDisplayName;
     private final SocialDAO socialDAO = new SocialDAO();
     private final MessageDAO messageDAO = new MessageDAO();
+    private final GroupDAO groupDAO = new GroupDAO();
     private ChatClient.ChatEventListener sessionEventListener;
 
     // 3 Cột chính
@@ -198,6 +202,11 @@ public class UserMainFrame extends JFrame {
             public void onClearHistory(ChatDataModels.Conversation conversation) {
                 chatArea.clearConversationHistory(conversation);
             }
+
+            @Override
+            public void onLeaveGroup(ChatDataModels.Conversation conversation) {
+                handleLeaveGroupFromDetails(conversation);
+            }
         });
 
         // =====================================================================
@@ -348,18 +357,30 @@ public class UserMainFrame extends JFrame {
      */
     public void openCreateGroupDialog(String preselectedUsername, String preselectedFullName) {
         List<String> friends = sidebar.getFriendsPanel().getFriendDisplayList();
+        final CreateGroupDialog[] dialogRef = new CreateGroupDialog[1];
         CreateGroupDialog dialog = new CreateGroupDialog(
                 this,
                 friends,
                 preselectedUsername,
                 preselectedFullName,
                 (groupName, members, encrypted) -> {
+                    ChatDataModels.Conversation realGroup = (dialogRef[0] != null)
+                            ? dialogRef[0].getCreatedConversation()
+                            : null;
+                    if (realGroup != null) {
+                        sidebar.selectTab(0);
+                        sidebar.getChatsPanel().addConversation(realGroup);
+                        chatArea.setConversation(realGroup);
+                        chatDetails.setConversation(realGroup);
+                        return;
+                    }
+
+                    // Dự phòng cho chế độ preview không đăng nhập (TestScreens)
                     String newId = "chat_group_" + System.currentTimeMillis();
                     ChatDataModels.Conversation newGroup = new ChatDataModels.Conversation(
                             newId, groupName, members.size() + 1 + " thành viên",
                             "Bạn đã tạo nhóm mới", "Vừa xong", 0, true, true, encrypted
                     );
-                    // Người tạo nhóm là Admin mặc định
                     newGroup.addGroupMember(new ChatDataModels.GroupMember(currentUsername, currentDisplayName, true));
                     for (String m : members) {
                         String cleanName = m.replaceAll("\\(.*?\\)", "").trim();
@@ -376,6 +397,7 @@ public class UserMainFrame extends JFrame {
                     chatDetails.setConversation(newGroup);
                 }
         );
+        dialogRef[0] = dialog;
         dialog.setVisible(true);
     }
 
@@ -401,25 +423,88 @@ public class UserMainFrame extends JFrame {
                 new GroupManagementDialog.GroupManagementListener() {
                     @Override
                     public void onGroupUpdated(ChatDataModels.Conversation updated) {
-                        chatArea.setConversation(updated);
-                        chatDetails.setConversation(updated);
+                        if (chatArea.getCurrentConversation() == updated) {
+                            chatArea.getHeaderPanel().updateConversation(updated);
+                            chatDetails.setConversation(updated);
+                        }
                         sidebar.getChatsPanel().refreshConversationList();
                     }
 
                     @Override
                     public void onLeaveGroup(ChatDataModels.Conversation leftGroup) {
-                        leftGroup.removeGroupMember(currentUsername);
-                        leftGroup.removeGroupMember(currentDisplayName);
-                        sidebar.getChatsPanel().refreshConversationList();
-                        ChatDataModels.Conversation defaultConv = sidebar.getChatsPanel().getSelectedConversation();
-                        if (defaultConv != null) {
-                            chatArea.setConversation(defaultConv);
-                            chatDetails.setConversation(defaultConv);
-                        }
+                        ChatDataModels.Conversation nextConv = sidebar.getChatsPanel().removeConversationById(leftGroup.getId());
+                        chatArea.setConversation(nextConv);
+                        chatDetails.setConversation(nextConv);
                     }
                 }
         );
         dialog.setVisible(true);
+    }
+
+    private void handleLeaveGroupFromDetails(ChatDataModels.Conversation group) {
+        if (group == null || !group.isGroup()) return;
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        if (currentUserId <= 0 || group.getGroupId() <= 0) {
+            ChatDataModels.Conversation nextConv = sidebar.getChatsPanel().removeConversationById(group.getId());
+            chatArea.setConversation(nextConv);
+            chatDetails.setConversation(nextConv);
+            return;
+        }
+
+        final long groupId = group.getGroupId();
+        SwingWorker<GroupDAO.GroupMutationResult, Void> worker = new SwingWorker<>() {
+            @Override
+            protected GroupDAO.GroupMutationResult doInBackground() throws Exception {
+                GroupDAO.GroupMutationResult result = groupDAO.leaveGroup(groupId, currentUserId);
+                ChatClient client = UserSession.getInstance().getChatClient();
+                if (client != null && client.isConnected()) {
+                    client.sendGroupEvent(
+                            groupId,
+                            group.getTitle(),
+                            SocketProtocol.GroupAction.MEMBER_REMOVED,
+                            result.getAffectedUserIds(),
+                            currentDisplayName + " đã rời khỏi nhóm"
+                    );
+                    if (result.isKeyRotated()) {
+                        client.sendGroupEvent(
+                                groupId,
+                                group.getTitle(),
+                                SocketProtocol.GroupAction.KEY_ROTATED,
+                                result.getAffectedUserIds(),
+                                "Đã xoay khóa nhóm E2EE sang phiên bản v" + result.getKeyVersion()
+                        );
+                    }
+                }
+                return result;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    ChatDataModels.Conversation nextConv = sidebar.getChatsPanel().removeConversationById(group.getId());
+                    chatArea.setConversation(nextConv);
+                    chatDetails.setConversation(nextConv);
+                    JOptionPane.showMessageDialog(
+                            UserMainFrame.this,
+                            "Bạn đã rời khỏi nhóm \"" + group.getTitle() + "\" thành công.",
+                            "Thông báo",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    JOptionPane.showMessageDialog(
+                            UserMainFrame.this,
+                            "Không thể rời nhóm:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                            "Lỗi hệ thống",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
     }
 
     /**
@@ -583,7 +668,7 @@ public class UserMainFrame extends JFrame {
 
                 @Override
                 public void onGroupEvent(SocketProtocol.Packet packet) {
-                    sidebar.getChatsPanel().reloadFromDatabase(false);
+                    handleRealtimeGroupEvent(packet);
                 }
 
                 @Override
@@ -787,6 +872,8 @@ public class UserMainFrame extends JFrame {
 
     /**
      * Xử lý tin nhắn nhóm thời gian thực ({@code CHAT_GROUP}) nhận từ {@link ChatClient}.
+     * Nếu tin nhắn được mã hóa E2EE ({@code isEncrypted == true}), tự động giải mã bằng {@link java.security.PrivateKey}
+     * trong {@link UserSession} trên luồng nền {@link SwingWorker} trước khi cập nhật UI.
      */
     private void handleRealtimeGroupMessage(SocketProtocol.Packet packet) {
         if (packet == null || packet.getGroupId() == null || packet.getSenderId() == null) {
@@ -804,11 +891,64 @@ public class UserMainFrame extends JFrame {
                 ? packet.getSenderName()
                 : ("User #" + senderId);
         boolean encrypted = packet.isEncrypted();
-        String displayContent = encrypted ? "[Tin nhắn được mã hóa]" : (packet.getContent() != null ? packet.getContent() : "");
         Timestamp sentAt = MessageDAO.parsePacketTimestamp(packet.getTimestamp());
         String timeBubble = MessageDAO.formatMessageTime(sentAt);
         String timeConv = MessageDAO.formatConversationTime(sentAt);
 
+        if (!encrypted) {
+            String plainContent = packet.getContent() != null ? packet.getContent() : "";
+            deliverGroupMessageToUi(
+                    groupId, messageId, senderId, senderName, plainContent,
+                    timeBubble, timeConv, sentAt, false, false, null, null);
+            return;
+        }
+
+        // Giải mã tin nhắn nhóm E2EE trên SwingWorker để không chặn EDT khi cần nạp group_keys từ PostgreSQL
+        final java.security.PrivateKey privateKey = UserSession.getInstance().getPrivateKey();
+        final String ciphertext = packet.getContent();
+        final String iv = packet.getIv();
+        final Integer keyVersion = packet.getKeyVersion();
+
+        SwingWorker<String, Void> decryptWorker = new SwingWorker<>() {
+            @Override
+            protected String doInBackground() {
+                return GroupEncryptionService.getInstance().decryptGroupMessage(
+                        groupId, currentUserId, privateKey, ciphertext, iv, keyVersion);
+            }
+
+            @Override
+            protected void done() {
+                String plaintext = null;
+                try {
+                    plaintext = get();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ignored) {
+                }
+                boolean decryptedOk = (plaintext != null);
+                String displayContent = decryptedOk ? plaintext : GroupEncryptionService.UNREADABLE_PLACEHOLDER;
+                deliverGroupMessageToUi(
+                        groupId, messageId, senderId, senderName, displayContent,
+                        timeBubble, timeConv, sentAt, true, decryptedOk, iv, keyVersion);
+            }
+        };
+        decryptWorker.execute();
+    }
+
+    private void deliverGroupMessageToUi(
+            long groupId,
+            long messageId,
+            long senderId,
+            String senderName,
+            String displayContent,
+            String timeBubble,
+            String timeConv,
+            Timestamp sentAt,
+            boolean encrypted,
+            boolean decrypted,
+            String iv,
+            Integer keyVersion
+    ) {
         ChatDataModels.ChatMessage incomingMsg = new ChatDataModels.ChatMessage(
                 messageId,
                 senderId,
@@ -820,9 +960,10 @@ public class UserMainFrame extends JFrame {
                 sentAt,
                 false,
                 encrypted,
-                packet.getIv(),
-                packet.getKeyVersion()
+                iv,
+                keyVersion
         );
+        incomingMsg.setDecrypted(decrypted);
 
         ChatDataModels.Conversation existing = sidebar.getChatsPanel().findGroupConversation(groupId);
         if (existing != null) {
@@ -838,6 +979,99 @@ public class UserMainFrame extends JFrame {
         } else {
             sidebar.getChatsPanel().reloadFromDatabase(false);
         }
+    }
+
+    /**
+     * Xử lý sự kiện nhóm thời gian thực ({@code GROUP_EVENT}): tạo nhóm, đổi tên, thêm/xóa thành viên,
+     * phân quyền Admin, bật/tắt E2EE, xoay khóa Key Rotation.
+     */
+    private void handleRealtimeGroupEvent(SocketProtocol.Packet packet) {
+        if (packet == null) {
+            sidebar.getChatsPanel().reloadFromDatabase(false);
+            return;
+        }
+        Long groupIdObj = packet.getGroupId();
+        String action = packet.getAction();
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+
+        if (groupIdObj != null && groupIdObj > 0) {
+            if (SocketProtocol.GroupAction.KEY_ROTATED.equals(action)
+                    || SocketProtocol.GroupAction.E2EE_ENABLED.equals(action)
+                    || SocketProtocol.GroupAction.MEMBER_REMOVED.equals(action)) {
+                GroupEncryptionService.getInstance().invalidateGroup(groupIdObj);
+            }
+
+            // Nếu chính mình vừa bị xóa khỏi nhóm -> gỡ ngay khỏi UI và thông báo
+            if (SocketProtocol.GroupAction.MEMBER_REMOVED.equals(action)
+                    && packet.getTargetUserIds() != null
+                    && packet.getTargetUserIds().contains(currentUserId)) {
+                String convKey = ChatDataModels.Conversation.groupKey(groupIdObj);
+                ChatDataModels.Conversation currentOpen = chatArea.getCurrentConversation();
+                ChatDataModels.Conversation nextConv = sidebar.getChatsPanel().removeConversationById(convKey);
+                if (currentOpen != null && currentOpen.isGroup() && currentOpen.getGroupId() == groupIdObj) {
+                    chatArea.setConversation(nextConv);
+                    chatDetails.setConversation(nextConv);
+                }
+                String gName = (packet.getGroupName() != null && !packet.getGroupName().isBlank())
+                        ? packet.getGroupName() : ("Nhóm #" + groupIdObj);
+                JOptionPane.showMessageDialog(
+                        this,
+                        "Bạn đã bị xóa khỏi nhóm \"" + gName + "\".",
+                        "Thông báo nhóm chat",
+                        JOptionPane.INFORMATION_MESSAGE
+                );
+                return;
+            }
+
+            // Nếu nhóm đã có trong danh sách -> nạp lại metadata & danh sách thành viên mới nhất
+            ChatDataModels.Conversation existing = sidebar.getChatsPanel().findGroupConversation(groupIdObj);
+            if (existing != null) {
+                ChatClient client = UserSession.getInstance().getChatClient();
+                Set<Long> onlineSnapshot = (client != null && client.isConnected())
+                        ? client.getOnlineUserIds()
+                        : Collections.emptySet();
+                final long gid = groupIdObj;
+
+                SwingWorker<ChatDataModels.Conversation, Void> worker = new SwingWorker<>() {
+                    @Override
+                    protected ChatDataModels.Conversation doInBackground() throws Exception {
+                        return groupDAO.getGroupConversation(gid, currentUserId, onlineSnapshot);
+                    }
+
+                    @Override
+                    protected void done() {
+                        try {
+                            ChatDataModels.Conversation fresh = get();
+                            if (fresh == null) {
+                                ChatDataModels.Conversation nextConv = sidebar.getChatsPanel().removeConversationById(existing.getId());
+                                if (chatArea.getCurrentConversation() == existing) {
+                                    chatArea.setConversation(nextConv);
+                                    chatDetails.setConversation(nextConv);
+                                }
+                                return;
+                            }
+                            existing.setTitle(fresh.getTitle());
+                            existing.setEncrypted(fresh.isEncrypted());
+                            existing.setGroupMembers(new ArrayList<>(fresh.getGroupMembers()));
+                            sidebar.getChatsPanel().refreshConversationList();
+                            if (chatArea.getCurrentConversation() == existing) {
+                                chatArea.getHeaderPanel().updateConversation(existing);
+                                chatDetails.setConversation(existing);
+                            }
+                        } catch (InterruptedException ex) {
+                            Thread.currentThread().interrupt();
+                        } catch (ExecutionException ignored) {
+                            sidebar.getChatsPanel().reloadFromDatabase(false);
+                        }
+                    }
+                };
+                worker.execute();
+                return;
+            }
+        }
+
+        // Nhóm mới được tạo hoặc chưa nằm trong Sidebar -> tải lại danh sách hội thoại
+        sidebar.getChatsPanel().reloadFromDatabase(false);
     }
 
     private void handleRealtimeFriendEvent(SocketProtocol.Packet packet) {
