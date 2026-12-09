@@ -62,8 +62,8 @@ public class UserSidebar extends JPanel {
     private SidebarListener listener;
 
     public UserSidebar(String username, String displayName, SidebarListener listener) {
-        this.currentUsername = (username != null && !username.trim().isEmpty()) ? username : "nguyen_van_a";
-        this.currentDisplayName = (displayName != null && !displayName.trim().isEmpty()) ? displayName : "Nguyễn Văn An";
+        this.currentUsername = (username != null && !username.trim().isEmpty()) ? username : "user";
+        this.currentDisplayName = (displayName != null && !displayName.trim().isEmpty()) ? displayName : "Người dùng";
         this.listener = listener;
 
         initComponents();
@@ -374,32 +374,41 @@ public class UserSidebar extends JPanel {
                                   String email, String address, boolean isOnline) {
         String cleanUsername = (username != null) ? username.trim().replaceFirst("^@", "") : "";
         String displayName = (fullName != null && !fullName.isBlank()) ? fullName.trim() : cleanUsername;
-        String convId = "chat_friend_" + cleanUsername;
+        String convId = (userId > 0)
+                ? ChatDataModels.Conversation.directKey(userId)
+                : ("chat_friend_" + cleanUsername);
 
-        ChatDataModels.Conversation existing = findDirectConversation(convId, userId, cleanUsername);
+        ChatDataModels.Conversation existing = chatsPanel.findDirectConversation(userId, cleanUsername);
         if (existing == null) {
             existing = new ChatDataModels.Conversation(
                     convId,
                     displayName,
                     "@" + cleanUsername,
-                    "Bắt đầu trò chuyện mới",
-                    "Vừa xong",
+                    "(Chưa có tin nhắn)",
+                    "",
                     0,
                     false,
                     isOnline,
                     false
             );
-            existing.setPartnerId(userId);
+            if (userId > 0) {
+                existing.setDbId(userId);
+                existing.setPartnerId(userId);
+            }
             existing.setPartnerUsername(cleanUsername);
             existing.setEmail(email);
             existing.setAddress(address);
             chatsPanel.addConversation(existing);
         } else {
             if (userId > 0) {
+                existing.setDbId(userId);
                 existing.setPartnerId(userId);
             }
             if (!cleanUsername.isEmpty()) {
                 existing.setPartnerUsername(cleanUsername);
+            }
+            if (displayName != null && !displayName.isBlank()) {
+                existing.setTitle(displayName);
             }
             if (email != null && !email.isBlank()) {
                 existing.setEmail(email);
@@ -418,32 +427,11 @@ public class UserSidebar extends JPanel {
         }
     }
 
-    private ChatDataModels.Conversation findDirectConversation(String convId, long userId, String username) {
-        ChatDataModels.Conversation byId = chatsPanel.getConversation(convId);
-        if (byId != null) {
-            return byId;
-        }
-        for (ChatDataModels.Conversation c : chatsPanel.getAllConversations()) {
-            if (c.isGroup()) continue;
-            if (userId > 0 && c.getPartnerId() == userId) {
-                return c;
-            }
-            if (username != null && !username.isEmpty()) {
-                if (username.equalsIgnoreCase(c.getPartnerUsername())) {
-                    return c;
-                }
-                if (("@" + username).equalsIgnoreCase(c.getSubtitle())) {
-                    return c;
-                }
-            }
-        }
-        return null;
-    }
-
     /**
-     * Tải dữ liệu thật ban đầu cho các tab Xã hội (Bạn bè, Online, Lời mời, Tìm kiếm).
+     * Tải dữ liệu thật ban đầu cho các tab Hội thoại & Xã hội (Chats, Bạn bè, Online, Lời mời, Tìm kiếm).
      */
     public void loadInitialSocialData() {
+        chatsPanel.reloadFromDatabase(true);
         friendsPanel.reloadFromDatabase();
         requestsPanel.reloadFromDatabase();
         searchPanel.executeSearch();

@@ -384,11 +384,31 @@ public class ChatDetailsPanel extends JPanel {
         section.add(lblSecTitle);
         section.add(Box.createVerticalStrut(6));
 
-        section.add(createMediaRow(ChatIcons.createImageIcon(14, UserUITheme.COLOR_PRIMARY), "Ảnh & Video", "12 tệp"));
+        int imageCount = 0;
+        int fileCount = 0;
+        int linkCount = 0;
+        if (currentConversation != null && currentConversation.getMessages() != null) {
+            for (ChatDataModels.ChatMessage msg : currentConversation.getMessages()) {
+                String content = msg.getContent();
+                if (content == null || content.isEmpty()) continue;
+                String lower = content.toLowerCase();
+                if (lower.contains("[ảnh") || lower.contains("[hình ảnh")) {
+                    imageCount++;
+                }
+                if (lower.contains("[tệp đính kèm:")) {
+                    fileCount++;
+                }
+                if (lower.contains("http://") || lower.contains("https://")) {
+                    linkCount++;
+                }
+            }
+        }
+
+        section.add(createMediaRow(ChatIcons.createImageIcon(14, UserUITheme.COLOR_PRIMARY), "Ảnh & Video", imageCount + " tệp"));
         section.add(Box.createVerticalStrut(4));
-        section.add(createMediaRow(ChatIcons.createPaperclipIcon(14, new Color(16, 185, 129)), "Tài liệu & File", "4 tệp"));
+        section.add(createMediaRow(ChatIcons.createPaperclipIcon(14, new Color(16, 185, 129)), "Tài liệu & File", fileCount + " tệp"));
         section.add(Box.createVerticalStrut(4));
-        section.add(createMediaRow(ChatIcons.createAiSparkleIcon(14, new Color(139, 92, 246)), "Liên kết đã gửi", "2 liên kết"));
+        section.add(createMediaRow(ChatIcons.createAiSparkleIcon(14, new Color(139, 92, 246)), "Liên kết đã gửi", linkCount + " liên kết"));
 
         return section;
     }
@@ -520,8 +540,8 @@ public class ChatDetailsPanel extends JPanel {
         btnClear.addActionListener(e -> {
             int confirm = JOptionPane.showConfirmDialog(
                     this,
-                    "Bạn có chắc chắn muốn XÓA TOÀN BỘ tin nhắn của cuộc trò chuyện này không?\n"
-                            + "Hành động này sẽ xóa vĩnh viễn và không thể hoàn tác.",
+                    "Bạn có chắc chắn muốn XÓA TOÀN BỘ tin nhắn của cuộc trò chuyện này ở phía bạn?\n"
+                            + "Tin nhắn sẽ bị ẩn khỏi lịch sử của bạn (đối phương vẫn giữ nguyên lịch sử).",
                     "Xác nhận xóa toàn bộ tin nhắn",
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE
@@ -544,16 +564,22 @@ public class ChatDetailsPanel extends JPanel {
                     new Color(252, 165, 165)
             );
             btnBlock.addActionListener(e -> {
+                String blockTarget = (currentConversation.getPartnerUsername() != null
+                        && !currentConversation.getPartnerUsername().isBlank())
+                        ? currentConversation.getPartnerUsername()
+                        : currentConversation.getTitle();
                 int confirm = JOptionPane.showConfirmDialog(
                         this,
-                        "Bạn có chắc chắn muốn chặn người dùng @" + currentConversation.getTitle() + "?\n"
-                                + "Họ sẽ không thể gửi tin nhắn cho bạn nữa.",
+                        "Bạn có chắc chắn muốn chặn người dùng " + currentConversation.getTitle()
+                                + (currentConversation.getPartnerUsername() != null
+                                ? " (@" + currentConversation.getPartnerUsername() + ")" : "")
+                                + "?\nHọ sẽ bị hủy kết bạn và không thể gửi lời mời kết bạn hoặc nhắn tin cho bạn nữa.",
                         "Xác nhận chặn người dùng",
                         JOptionPane.YES_NO_OPTION,
                         JOptionPane.ERROR_MESSAGE
                 );
                 if (confirm == JOptionPane.YES_OPTION && listener != null) {
-                    listener.onBlockUser(currentConversation.getTitle());
+                    listener.onBlockUser(blockTarget);
                 }
             });
             section.add(btnBlock);
@@ -602,8 +628,10 @@ public class ChatDetailsPanel extends JPanel {
         section.add(lblSecTitle);
         section.add(Box.createVerticalStrut(6));
 
-        String email = currentConversation.getEmail() != null ? currentConversation.getEmail() : "user@gmail.com";
-        String address = currentConversation.getAddress() != null ? currentConversation.getAddress() : "Việt Nam";
+        String email = (currentConversation.getEmail() != null && !currentConversation.getEmail().isBlank())
+                ? currentConversation.getEmail() : "Chưa cập nhật";
+        String address = (currentConversation.getAddress() != null && !currentConversation.getAddress().isBlank())
+                ? currentConversation.getAddress() : "Chưa cập nhật";
 
         section.add(createInfoRow("Email:", email));
         section.add(Box.createVerticalStrut(6));

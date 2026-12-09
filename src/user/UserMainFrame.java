@@ -1,6 +1,7 @@
 package user;
 
 import server.SocketProtocol;
+import user.dao.MessageDAO;
 import user.dao.SocialDAO;
 import user.dao.UserAuthDAO;
 import user.service.ChatClient;
@@ -12,6 +13,8 @@ import javax.swing.plaf.basic.BasicSplitPaneUI;
 import java.awt.*;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
+import java.sql.Timestamp;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
@@ -28,6 +31,7 @@ public class UserMainFrame extends JFrame {
     private final String currentUsername;
     private String currentDisplayName;
     private final SocialDAO socialDAO = new SocialDAO();
+    private final MessageDAO messageDAO = new MessageDAO();
     private ChatClient.ChatEventListener sessionEventListener;
 
     // 3 Cột chính
@@ -139,8 +143,12 @@ public class UserMainFrame extends JFrame {
         chatArea = new ChatAreaPanel(new ChatAreaPanel.ChatAreaListener() {
             @Override
             public void onMessageSent(ChatDataModels.Conversation conversation, String message) {
-                // Đồng bộ cập nhật đoạn chat gần nhất ở Sidebar
-                sidebar.getChatsPanel().updateLastMessage(conversation.getId(), "Bạn: " + message, "Vừa xong");
+                String timeLabel = (conversation.getLastMessageTime() != null && !conversation.getLastMessageTime().isBlank())
+                        ? conversation.getLastMessageTime() : "Vừa xong";
+                sidebar.getChatsPanel().updateLastMessage(conversation.getId(), "Bạn: " + message, timeLabel);
+                if (chatArea.getCurrentConversation() == conversation) {
+                    chatDetails.setConversation(conversation);
+                }
             }
 
             @Override
@@ -151,6 +159,14 @@ public class UserMainFrame extends JFrame {
             @Override
             public void onSpamReported(ChatDataModels.Conversation conversation) {
                 openSpamReportDialog(conversation);
+            }
+
+            @Override
+            public void onConversationUpdated(ChatDataModels.Conversation conversation) {
+                sidebar.getChatsPanel().refreshConversationList();
+                if (chatArea.getCurrentConversation() == conversation) {
+                    chatDetails.setConversation(conversation);
+                }
             }
         });
 
@@ -180,10 +196,7 @@ public class UserMainFrame extends JFrame {
 
             @Override
             public void onClearHistory(ChatDataModels.Conversation conversation) {
-                conversation.getMessages().clear();
-                conversation.setLastMessage("(Đã xóa toàn bộ lịch sử trò chuyện)");
-                chatArea.setConversation(conversation);
-                sidebar.getChatsPanel().updateLastMessage(conversation.getId(), "(Đã xóa toàn bộ tin nhắn)", "Vừa xong");
+                chatArea.clearConversationHistory(conversation);
             }
         });
 
@@ -202,7 +215,10 @@ public class UserMainFrame extends JFrame {
 
         add(mainSplit, BorderLayout.CENTER);
 
-        // Đăng ký phím tắt toàn cục: Ctrl+Shift+F và Ctrl+K để mở Tìm kiếm toàn cục
+        // Đăng ký phím tắt toàn cục: Ctrl+F (tìm trong chat hiện tại), Ctrl+Shift+F & Ctrl+K (tìm toàn cục)
+        KeyStroke ctrlF = KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_F, java.awt.event.InputEvent.CTRL_DOWN_MASK);
+        getRootPane().registerKeyboardAction(e -> chatArea.openSearchBar(), ctrlF, JComponent.WHEN_IN_FOCUSED_WINDOW);
+
         KeyStroke ctrlShiftF = KeyStroke.getKeyStroke(java.awt.event.KeyEvent.VK_F, java.awt.event.InputEvent.CTRL_DOWN_MASK | java.awt.event.InputEvent.SHIFT_DOWN_MASK);
         getRootPane().registerKeyboardAction(e -> openGlobalSearchDialog(), ctrlShiftF, JComponent.WHEN_IN_FOCUSED_WINDOW);
 
@@ -497,16 +513,28 @@ public class UserMainFrame extends JFrame {
     }
 
     /**
-     * Mở GlobalSearchDialog (Tìm kiếm chuỗi tin nhắn trên toàn bộ các cuộc trò chuyện)
+     * Mở GlobalSearchDialog (Tìm kiếm chuỗi tin nhắn trên toàn bộ các cuộc trò chuyện — U11g)
      */
     public void openGlobalSearchDialog() {
         List<ChatDataModels.Conversation> allConvs = sidebar.getChatsPanel().getAllConversations();
+        final GlobalSearchDialog[] dialogHolder = new GlobalSearchDialog[1];
         GlobalSearchDialog dialog = new GlobalSearchDialog(this, allConvs, (conversation, message, messageIndex) -> {
-            sidebar.getChatsPanel().selectConversation(conversation.getId());
-            chatArea.setConversation(conversation);
-            chatDetails.setConversation(conversation);
-            chatArea.scrollToAndHighlightMessage(messageIndex);
+            if (conversation == null) return;
+            String activeKeyword = dialogHolder[0] != null ? dialogHolder[0].getCurrentKeyword() : null;
+
+            ChatDataModels.Conversation targetConv = sidebar.getChatsPanel().findMatchingConversation(conversation);
+            if (targetConv == null) {
+                targetConv = sidebar.getChatsPanel().upsertConversationAtTop(conversation, true);
+            }
+
+            sidebar.selectTab(0);
+            sidebar.getChatsPanel().selectConversation(targetConv.getId());
+            chatDetails.setConversation(targetConv);
+
+            Long targetMessageId = (message != null && message.getDbId() > 0) ? message.getDbId() : null;
+            chatArea.loadConversationFromDatabase(targetConv, targetMessageId, messageIndex, activeKeyword);
         });
+        dialogHolder[0] = dialog;
         dialog.setVisible(true);
     }
 
@@ -539,8 +567,23 @@ public class UserMainFrame extends JFrame {
                 }
 
                 @Override
+                public void onPrivateMessage(SocketProtocol.Packet packet) {
+                    handleRealtimePrivateMessage(packet);
+                }
+
+                @Override
+                public void onGroupMessage(SocketProtocol.Packet packet) {
+                    handleRealtimeGroupMessage(packet);
+                }
+
+                @Override
                 public void onFriendEvent(SocketProtocol.Packet packet) {
                     handleRealtimeFriendEvent(packet);
+                }
+
+                @Override
+                public void onGroupEvent(SocketProtocol.Packet packet) {
+                    sidebar.getChatsPanel().reloadFromDatabase(false);
                 }
 
                 @Override
@@ -576,12 +619,23 @@ public class UserMainFrame extends JFrame {
                     c.setOnline(isOnline);
                     chatsChanged = true;
                 }
+            } else if (c.isGroup()) {
+                for (ChatDataModels.GroupMember gm : c.getGroupMembers()) {
+                    if (gm.getUserId() > 0) {
+                        boolean isOnline = onlineUserIds != null && onlineUserIds.contains(gm.getUserId());
+                        if (gm.isOnline() != isOnline) {
+                            gm.setOnline(isOnline);
+                            chatsChanged = true;
+                        }
+                    }
+                }
             }
         }
         if (chatsChanged) {
             sidebar.getChatsPanel().refreshConversationList();
-            ChatDataModels.Conversation selected = sidebar.getChatsPanel().getSelectedConversation();
+            ChatDataModels.Conversation selected = chatArea.getCurrentConversation();
             if (selected != null) {
+                chatArea.getHeaderPanel().updateConversation(selected);
                 chatDetails.setConversation(selected);
             }
         }
@@ -593,22 +647,196 @@ public class UserMainFrame extends JFrame {
 
         boolean chatsChanged = false;
         for (ChatDataModels.Conversation c : sidebar.getChatsPanel().getAllConversations()) {
-            if (c.isGroup()) continue;
-            boolean matched = (userId > 0 && c.getPartnerId() == userId)
-                    || (username != null && !username.isBlank()
-                    && (username.equalsIgnoreCase(c.getPartnerUsername())
-                    || ("@" + username).equalsIgnoreCase(c.getSubtitle())));
-            if (matched && c.isOnline() != online) {
-                c.setOnline(online);
-                chatsChanged = true;
+            if (!c.isGroup()) {
+                boolean matched = (userId > 0 && c.getPartnerId() == userId)
+                        || (username != null && !username.isBlank()
+                        && (username.equalsIgnoreCase(c.getPartnerUsername())
+                        || ("@" + username).equalsIgnoreCase(c.getSubtitle())));
+                if (matched && c.isOnline() != online) {
+                    c.setOnline(online);
+                    chatsChanged = true;
+                }
+            } else {
+                for (ChatDataModels.GroupMember gm : c.getGroupMembers()) {
+                    boolean matched = (userId > 0 && gm.getUserId() == userId)
+                            || (username != null && !username.isBlank() && username.equalsIgnoreCase(gm.getUsername()));
+                    if (matched && gm.isOnline() != online) {
+                        gm.setOnline(online);
+                        chatsChanged = true;
+                    }
+                }
             }
         }
         if (chatsChanged) {
             sidebar.getChatsPanel().refreshConversationList();
-            ChatDataModels.Conversation selected = sidebar.getChatsPanel().getSelectedConversation();
+            ChatDataModels.Conversation selected = chatArea.getCurrentConversation();
             if (selected != null) {
+                chatArea.getHeaderPanel().updateConversation(selected);
                 chatDetails.setConversation(selected);
             }
+        }
+    }
+
+    /**
+     * Xử lý tin nhắn 1-1 thời gian thực ({@code CHAT_PRIVATE}) nhận từ {@link ChatClient} (U11a).
+     */
+    private void handleRealtimePrivateMessage(SocketProtocol.Packet packet) {
+        if (packet == null || packet.getSenderId() == null) {
+            return;
+        }
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        long senderId = packet.getSenderId();
+        if (senderId <= 0 || senderId == currentUserId) {
+            return;
+        }
+
+        long messageId = packet.getMessageId() != null ? packet.getMessageId() : -1L;
+        String senderName = (packet.getSenderName() != null && !packet.getSenderName().isBlank())
+                ? packet.getSenderName()
+                : ("User #" + senderId);
+        String content = packet.getContent() != null ? packet.getContent() : "";
+        Timestamp sentAt = MessageDAO.parsePacketTimestamp(packet.getTimestamp());
+        String timeBubble = MessageDAO.formatMessageTime(sentAt);
+        String timeConv = MessageDAO.formatConversationTime(sentAt);
+
+        ChatDataModels.ChatMessage incomingMsg = new ChatDataModels.ChatMessage(
+                messageId,
+                senderId,
+                senderId,
+                -1L,
+                senderName,
+                content,
+                timeBubble,
+                sentAt,
+                false,
+                false,
+                null,
+                null
+        );
+
+        ChatDataModels.Conversation existing = sidebar.getChatsPanel().findDirectConversation(senderId, null);
+        if (existing != null) {
+            existing.setOnline(true);
+            boolean isCurrentlyOpen = (chatArea.getCurrentConversation() == existing);
+            if (isCurrentlyOpen || existing.isMessagesLoaded()) {
+                chatArea.appendRealtimeMessage(existing, incomingMsg);
+            }
+            sidebar.getChatsPanel().updateConversationPreview(
+                    existing.getId(), content, timeConv, !isCurrentlyOpen, true);
+            if (isCurrentlyOpen) {
+                chatArea.getHeaderPanel().updateConversation(existing);
+                chatDetails.setConversation(existing);
+            }
+            return;
+        }
+
+        // Cuộc hội thoại chưa có trên Sidebar -> nạp metadata đối phương từ DB trên luồng nền rồi chèn lên đầu
+        ChatClient client = UserSession.getInstance().getChatClient();
+        Set<Long> onlineSnapshot = (client != null && client.isConnected())
+                ? client.getOnlineUserIds()
+                : Collections.emptySet();
+
+        SwingWorker<ChatDataModels.Conversation, Void> worker = new SwingWorker<>() {
+            @Override
+            protected ChatDataModels.Conversation doInBackground() throws Exception {
+                return messageDAO.getDirectConversationMeta(senderId, onlineSnapshot);
+            }
+
+            @Override
+            protected void done() {
+                ChatDataModels.Conversation conv = null;
+                try {
+                    conv = get();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ignored) {
+                }
+
+                if (conv == null) {
+                    conv = new ChatDataModels.Conversation(
+                            ChatDataModels.Conversation.directKey(senderId),
+                            senderName,
+                            "@user_" + senderId,
+                            content,
+                            timeConv,
+                            1,
+                            false,
+                            true,
+                            false
+                    );
+                    conv.setDbId(senderId);
+                    conv.setPartnerId(senderId);
+                }
+
+                conv.setOnline(true);
+                conv.setLastMessage(content);
+                conv.setLastMessageTime(timeConv);
+                conv.setLastActivityAt(sentAt);
+
+                ChatDataModels.Conversation merged = sidebar.getChatsPanel().upsertConversationAtTop(conv, false);
+                boolean isOpen = (chatArea.getCurrentConversation() == merged);
+                if (isOpen || merged.isMessagesLoaded()) {
+                    chatArea.appendRealtimeMessage(merged, incomingMsg);
+                }
+                sidebar.getChatsPanel().updateConversationPreview(
+                        merged.getId(), content, timeConv, !isOpen, true);
+            }
+        };
+        worker.execute();
+    }
+
+    /**
+     * Xử lý tin nhắn nhóm thời gian thực ({@code CHAT_GROUP}) nhận từ {@link ChatClient}.
+     */
+    private void handleRealtimeGroupMessage(SocketProtocol.Packet packet) {
+        if (packet == null || packet.getGroupId() == null || packet.getSenderId() == null) {
+            return;
+        }
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        long senderId = packet.getSenderId();
+        if (senderId == currentUserId) {
+            return;
+        }
+
+        long groupId = packet.getGroupId();
+        long messageId = packet.getMessageId() != null ? packet.getMessageId() : -1L;
+        String senderName = (packet.getSenderName() != null && !packet.getSenderName().isBlank())
+                ? packet.getSenderName()
+                : ("User #" + senderId);
+        boolean encrypted = packet.isEncrypted();
+        String displayContent = encrypted ? "[Tin nhắn được mã hóa]" : (packet.getContent() != null ? packet.getContent() : "");
+        Timestamp sentAt = MessageDAO.parsePacketTimestamp(packet.getTimestamp());
+        String timeBubble = MessageDAO.formatMessageTime(sentAt);
+        String timeConv = MessageDAO.formatConversationTime(sentAt);
+
+        ChatDataModels.ChatMessage incomingMsg = new ChatDataModels.ChatMessage(
+                messageId,
+                senderId,
+                -1L,
+                groupId,
+                senderName,
+                displayContent,
+                timeBubble,
+                sentAt,
+                false,
+                encrypted,
+                packet.getIv(),
+                packet.getKeyVersion()
+        );
+
+        ChatDataModels.Conversation existing = sidebar.getChatsPanel().findGroupConversation(groupId);
+        if (existing != null) {
+            boolean isCurrentlyOpen = (chatArea.getCurrentConversation() == existing);
+            if (isCurrentlyOpen || existing.isMessagesLoaded()) {
+                chatArea.appendRealtimeMessage(existing, incomingMsg);
+            }
+            sidebar.getChatsPanel().updateConversationPreview(
+                    existing.getId(), senderName + ": " + displayContent, timeConv, !isCurrentlyOpen, true);
+            if (isCurrentlyOpen) {
+                chatDetails.setConversation(existing);
+            }
+        } else {
+            sidebar.getChatsPanel().reloadFromDatabase(false);
         }
     }
 

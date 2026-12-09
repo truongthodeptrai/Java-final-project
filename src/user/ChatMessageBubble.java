@@ -3,10 +3,15 @@ package user;
 import javax.swing.*;
 import javax.swing.border.CompoundBorder;
 import javax.swing.border.EmptyBorder;
+import javax.swing.text.BadLocationException;
+import javax.swing.text.DefaultHighlighter;
+import javax.swing.text.Highlighter;
 import java.awt.*;
 import java.awt.datatransfer.StringSelection;
 import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
+import java.text.Normalizer;
+import java.util.Locale;
 
 /**
  * Thành phần hiển thị 1 bong bóng tin nhắn mẫu (ChatMessageBubble)
@@ -169,13 +174,14 @@ public class ChatMessageBubble extends JPanel {
 
         contextMenu.addSeparator();
 
-        // 5. Xóa tin nhắn (Màu đỏ cảnh báo)
-        JMenuItem miDelete = createContextMenuItem("Xóa tin nhắn", ChatIcons.createTrashIcon(14, UserUITheme.COLOR_DANGER), true);
+        // 5. Xóa tin nhắn (Màu đỏ cảnh báo - per-user U11e)
+        JMenuItem miDelete = createContextMenuItem("Xóa tin nhắn này", ChatIcons.createTrashIcon(14, UserUITheme.COLOR_DANGER), true);
         miDelete.addActionListener(e -> {
+            String preview = message.getContent() != null ? message.getContent() : "";
             int confirm = JOptionPane.showConfirmDialog(
                     this,
-                    "Bạn có chắc chắn muốn xóa tin nhắn này khỏi cuộc trò chuyện?\n\""
-                            + (message.getContent().length() > 40 ? message.getContent().substring(0, 37) + "..." : message.getContent()) + "\"",
+                    "Bạn có chắc chắn muốn xóa tin nhắn này ở phía bạn?\n\""
+                            + (preview.length() > 40 ? preview.substring(0, 37) + "..." : preview) + "\"",
                     "Xác nhận xóa tin nhắn",
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE
@@ -185,6 +191,13 @@ public class ChatMessageBubble extends JPanel {
             }
         });
         contextMenu.add(miDelete);
+
+        // 6. Chọn nhiều tin nhắn để xóa (U11e)
+        JMenuItem miDeleteMulti = createContextMenuItem("Chọn nhiều tin để xóa...", ChatIcons.createTrashIcon(14, UserUITheme.COLOR_DANGER), true);
+        miDeleteMulti.addActionListener(e -> {
+            if (listener != null) listener.onDeleteMultipleRequested();
+        });
+        contextMenu.add(miDeleteMulti);
 
         MouseAdapter mouseHandler = new MouseAdapter() {
             @Override
@@ -234,9 +247,30 @@ public class ChatMessageBubble extends JPanel {
      * Bật / tắt trạng thái Highlight khi khớp từ khóa tìm kiếm
      */
     public void setHighlighted(boolean active) {
-        if (active) {
-            bubblePanel.setBackground(new Color(254, 247, 225)); // Nền vàng ấm
-            bubblePanel.setBorder(new UserUITheme.RoundedLineBorder(new Color(245, 158, 11), 14, 2)); // Viền cam nổi bật
+        setSearchHighlight(active, null);
+    }
+
+    /**
+     * Làm nổi bật bong bóng và từ khóa khớp bên trong nội dung tin nhắn (hỗ trợ tiếng Việt không dấu).
+     *
+     * @param isCurrentMatch {@code true} nếu đây là kết quả đang được focus (viền cam đậm).
+     * @param keyword        từ khóa cần tô sáng trong nội dung (hoặc {@code null} nếu chỉ đổi nền bong bóng).
+     */
+    public void setSearchHighlight(boolean isCurrentMatch, String keyword) {
+        Highlighter highlighter = txtContent.getHighlighter();
+        highlighter.removeAllHighlights();
+
+        boolean hasKeyword = keyword != null && !keyword.trim().isEmpty();
+        if (hasKeyword) {
+            highlightMatchingRanges(highlighter, message.getContent(), keyword.trim(), isCurrentMatch);
+        }
+
+        if (isCurrentMatch) {
+            bubblePanel.setBackground(new Color(254, 247, 225)); // Nền vàng ấm nổi bật
+            bubblePanel.setBorder(new UserUITheme.RoundedLineBorder(new Color(245, 158, 11), 14, 2)); // Viền cam
+        } else if (hasKeyword) {
+            bubblePanel.setBackground(new Color(255, 251, 235)); // Nền vàng dịu cho các kết quả khác
+            bubblePanel.setBorder(new UserUITheme.RoundedLineBorder(new Color(252, 211, 77), 14, 1));
         } else {
             bubblePanel.setBackground(defaultBg);
             bubblePanel.setBorder(new UserUITheme.RoundedLineBorder(defaultBorder, 14, 1));
@@ -245,12 +279,95 @@ public class ChatMessageBubble extends JPanel {
         repaint();
     }
 
+    private static void highlightMatchingRanges(Highlighter highlighter, String content, String keyword, boolean isCurrent) {
+        if (content == null || content.isEmpty() || keyword == null || keyword.isEmpty()) {
+            return;
+        }
+        String normKeyword = normalizeVietnamese(keyword);
+        if (normKeyword.isEmpty()) {
+            return;
+        }
+
+        // Xây dựng chuỗi không dấu kèm mảng ánh xạ vị trí về chuỗi gốc
+        StringBuilder normBuilder = new StringBuilder(content.length());
+        int[] indexMap = new int[content.length() * 2 + 1];
+        int mapLen = 0;
+
+        for (int i = 0; i < content.length(); i++) {
+            char ch = content.charAt(i);
+            String folded = foldChar(ch);
+            for (int k = 0; k < folded.length(); k++) {
+                if (mapLen < indexMap.length) {
+                    indexMap[mapLen++] = i;
+                }
+                normBuilder.append(folded.charAt(k));
+            }
+        }
+
+        String normContent = normBuilder.toString();
+        Color paintColor = isCurrent ? new Color(253, 224, 71) : new Color(254, 240, 138);
+        Highlighter.HighlightPainter painter = new DefaultHighlighter.DefaultHighlightPainter(paintColor);
+
+        int searchFrom = 0;
+        while (searchFrom <= normContent.length() - normKeyword.length()) {
+            int found = normContent.indexOf(normKeyword, searchFrom);
+            if (found < 0) {
+                break;
+            }
+            int endNorm = found + normKeyword.length() - 1;
+            if (found < mapLen && endNorm < mapLen) {
+                int origStart = indexMap[found];
+                int origEnd = indexMap[endNorm] + 1;
+                try {
+                    highlighter.addHighlight(origStart, Math.min(origEnd, content.length()), painter);
+                } catch (BadLocationException ignored) {
+                }
+            }
+            searchFrom = found + normKeyword.length();
+        }
+    }
+
     /**
-     * Kiểm tra nội dung tin nhắn có chứa từ khóa không
+     * Kiểm tra nội dung tin nhắn có chứa từ khóa không (hỗ trợ tiếng Việt có dấu & không dấu).
      */
     public boolean matchesKeyword(String keyword) {
         if (keyword == null || keyword.trim().isEmpty()) return false;
-        return message.getContent().toLowerCase().contains(keyword.trim().toLowerCase());
+        String content = message.getContent();
+        if (content == null || content.isEmpty()) return false;
+        String kw = keyword.trim();
+        if (content.toLowerCase(Locale.ROOT).contains(kw.toLowerCase(Locale.ROOT))) {
+            return true;
+        }
+        String normContent = normalizeVietnamese(content);
+        String normKw = normalizeVietnamese(kw);
+        return !normKw.isEmpty() && normContent.contains(normKw);
+    }
+
+    private static String foldChar(char ch) {
+        if (ch == 'đ' || ch == 'Đ') {
+            return "d";
+        }
+        String decomposed = Normalizer.normalize(String.valueOf(ch), Normalizer.Form.NFD);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < decomposed.length(); i++) {
+            char c = decomposed.charAt(i);
+            int type = Character.getType(c);
+            if (type != Character.NON_SPACING_MARK
+                    && type != Character.COMBINING_SPACING_MARK
+                    && type != Character.ENCLOSING_MARK) {
+                sb.append(Character.toLowerCase(c));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String normalizeVietnamese(String text) {
+        if (text == null || text.isEmpty()) return "";
+        String decomposed = Normalizer.normalize(text, Normalizer.Form.NFD)
+                .replaceAll("\\p{InCombiningDiacriticalMarks}+", "")
+                .replace('đ', 'd')
+                .replace('Đ', 'D');
+        return decomposed.toLowerCase(Locale.ROOT);
     }
 
     public ChatDataModels.ChatMessage getMessage() {

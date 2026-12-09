@@ -1,22 +1,31 @@
 package user;
 
+import user.dao.MessageDAO;
+import user.service.ChatClient;
+import user.service.UserSession;
+
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Khung trò chuyện trung tâm (ChatAreaPanel)
- * Kiến trúc module sạch đẹp, phân tách rõ ràng:
- * - Header (ChatHeaderPanel): Tên, Badge ổ khóa xanh "Đã mã hóa đầu cuối", Bộ nút công cụ
- * - Thanh tìm kiếm (ChatSearchBar): Ô nhập, Tìm kiếm, Lên/Xuống duyệt tin khớp (Mục 11f)
- * - Lịch sử tin nhắn: JScrollPane + ChatMessageBubble (chuột phải xóa tin nhắn - Mục 11e)
- * - Thanh nhập liệu (ChatInputArea): Ô nhập, Nút Gửi, Nút Robot AI LLM Assist (Mục 11h)
+ * Kết nối trực tiếp PostgreSQL ({@link MessageDAO}) và TCP Socket realtime ({@link ChatClient}):
+ * - Header (ChatHeaderPanel): Tên, Badge E2EE, Bộ nút công cụ
+ * - Thanh tìm kiếm (ChatSearchBar): Tìm trong cuộc chat hiện tại, highlight & cuộn Lên/Xuống (U11f)
+ * - Lịch sử tin nhắn: Tải từ DB, xóa 1/nhiều tin per-user qua {@code message_deletions} (U11e),
+ *   xóa toàn bộ lịch sử per-user qua {@code conversation_clears} (U11d)
+ * - Thanh nhập liệu (ChatInputArea): Gửi tin lưu DB + Socket realtime (U11a–c) & Trợ lý AI (U11h)
  */
 public class ChatAreaPanel extends JPanel {
 
@@ -24,9 +33,12 @@ public class ChatAreaPanel extends JPanel {
         void onMessageSent(ChatDataModels.Conversation conversation, String message);
         void onToggleDetails();
         void onSpamReported(ChatDataModels.Conversation conversation);
+        default void onConversationUpdated(ChatDataModels.Conversation conversation) {}
     }
 
     private final ChatAreaListener listener;
+    private final MessageDAO messageDAO = new MessageDAO();
+    private final AtomicLong historyLoadSequence = new AtomicLong(0);
     private ChatDataModels.Conversation currentConversation;
 
     // Các thành phần module
@@ -36,10 +48,11 @@ public class ChatAreaPanel extends JPanel {
     private JScrollPane messagesScrollPane;
     private ChatInputArea inputArea;
 
-    // Quản lý tìm kiếm trong đoạn chat
+    // Quản lý tìm kiếm trong đoạn chat (U11f)
     private final List<ChatMessageBubble> bubbleList = new ArrayList<>();
     private final List<Integer> matchedBubbleIndices = new ArrayList<>();
     private int currentMatchPointer = -1;
+    private String activeSearchKeyword = "";
 
     public ChatAreaPanel(ChatAreaListener listener) {
         this.listener = listener;
@@ -79,7 +92,7 @@ public class ChatAreaPanel extends JPanel {
         });
         topContainer.add(headerPanel);
 
-        // Thanh tìm kiếm trong lịch sử chat 1 người (Mục 11f)
+        // Thanh tìm kiếm trong lịch sử chat hiện tại (U11f)
         searchBar = new ChatSearchBar(new ChatSearchBar.SearchListener() {
             @Override
             public void onSearch(String keyword) {
@@ -98,7 +111,7 @@ public class ChatAreaPanel extends JPanel {
 
             @Override
             public void onCloseSearch() {
-                toggleSearchBar();
+                closeSearchBar();
             }
         });
         searchBar.setVisible(false);
@@ -121,7 +134,7 @@ public class ChatAreaPanel extends JPanel {
 
         add(messagesScrollPane, BorderLayout.CENTER);
 
-        // 3. THANH NHẬP LIỆU BÊN DƯỚI & NÚT ROBOT AI (Mục 11h)
+        // 3. THANH NHẬP LIỆU BÊN DƯỚI & NÚT AI (U11h)
         inputArea = new ChatInputArea(new ChatInputArea.InputListener() {
             @Override
             public void onSendMessage(String text) {
@@ -146,11 +159,14 @@ public class ChatAreaPanel extends JPanel {
                 JOptionPane.showMessageDialog(ChatAreaPanel.this, "Đã chọn chức năng gửi ảnh.", "Gửi hình ảnh", JOptionPane.INFORMATION_MESSAGE);
             }
         });
+        inputArea.setInputEnabled(false);
         add(inputArea, BorderLayout.SOUTH);
+
+        renderEmptyState("Chọn một cuộc trò chuyện để bắt đầu nhắn tin.");
     }
 
     /**
-     * Đăng ký phím tắt Ctrl+F để mở thanh tìm kiếm
+     * Đăng ký phím tắt Ctrl+F để mở thanh tìm kiếm trong cuộc chat hiện tại (U11f).
      */
     private void setupShortcuts() {
         KeyStroke ctrlF = KeyStroke.getKeyStroke(KeyEvent.VK_F, KeyEvent.CTRL_DOWN_MASK);
@@ -158,114 +174,336 @@ public class ChatAreaPanel extends JPanel {
         getActionMap().put("actionCtrlF", new AbstractAction() {
             @Override
             public void actionPerformed(ActionEvent e) {
-                if (!searchBar.isVisible()) {
-                    toggleSearchBar();
-                } else {
-                    searchBar.focusAndSelect();
-                }
+                openSearchBar();
             }
         });
     }
 
-    public void setConversation(ChatDataModels.Conversation conv) {
-        this.currentConversation = conv;
-        headerPanel.updateConversation(conv);
-        resetSearchState();
-        renderMessages();
+    /**
+     * Mở và focus thanh tìm kiếm trong cuộc trò chuyện hiện tại (Ctrl+F — U11f).
+     */
+    public void openSearchBar() {
+        if (currentConversation == null) {
+            return;
+        }
+        if (!searchBar.isVisible()) {
+            searchBar.setVisible(true);
+            revalidate();
+            repaint();
+        }
+        searchBar.focusAndSelect();
     }
 
     /**
-     * Vẽ lại toàn bộ danh sách bong bóng tin nhắn
+     * Đóng thanh tìm kiếm và xóa toàn bộ highlight.
      */
-    public void renderMessages() {
+    public void closeSearchBar() {
+        if (searchBar.isVisible()) {
+            searchBar.setVisible(false);
+        }
+        searchBar.clearKeyword();
+        resetSearchState();
+        revalidate();
+        repaint();
+    }
+
+    /**
+     * Chuyển sang hội thoại chỉ định và tự động nạp lịch sử tin nhắn thật từ PostgreSQL (U11c).
+     */
+    public void setConversation(ChatDataModels.Conversation conv) {
+        loadConversationFromDatabase(conv, null, -1, null);
+    }
+
+    /**
+     * Nạp lịch sử tin nhắn thật của hội thoại từ PostgreSQL rồi cuộn tới tin nhắn mục tiêu (nếu có).
+     *
+     * @param conv                 cuộc trò chuyện cần mở.
+     * @param highlightMessageDbId ID tin nhắn trong bảng {@code messages} cần cuộn & highlight (hoặc {@code null}).
+     * @param fallbackIndex        chỉ số tin nhắn dự phòng khi chạy offline / không có {@code dbId}.
+     * @param highlightKeyword     từ khóa tìm kiếm để tô sáng thêm trong bong bóng (có thể {@code null}).
+     */
+    public void loadConversationFromDatabase(ChatDataModels.Conversation conv,
+                                             Long highlightMessageDbId,
+                                             int fallbackIndex,
+                                             String highlightKeyword) {
+        this.currentConversation = conv;
+        headerPanel.updateConversation(conv);
+        inputArea.setInputEnabled(conv != null);
+        resetSearchState();
+        if (searchBar.isVisible()) {
+            searchBar.setVisible(false);
+            searchBar.clearKeyword();
+        }
+
+        if (conv == null) {
+            historyLoadSequence.incrementAndGet();
+            renderEmptyState("Chọn một cuộc trò chuyện để bắt đầu nhắn tin.");
+            return;
+        }
+
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        boolean hasDbTarget = currentUserId > 0
+                && ((conv.isGroup() && conv.getGroupId() > 0) || (!conv.isGroup() && conv.getPartnerId() > 0));
+
+        if (!hasDbTarget) {
+            // Chế độ preview không đăng nhập (ví dụ TestScreens)
+            renderMessages(highlightMessageDbId == null && fallbackIndex < 0);
+            applyPostLoadHighlight(highlightMessageDbId, fallbackIndex, highlightKeyword);
+            return;
+        }
+
+        final long seq = historyLoadSequence.incrementAndGet();
+        if (!conv.getMessages().isEmpty()) {
+            renderMessages(highlightMessageDbId == null && fallbackIndex < 0);
+        } else {
+            renderEmptyState("Đang tải lịch sử tin nhắn...");
+        }
+
+        final boolean isGroup = conv.isGroup();
+        final long targetId = isGroup ? conv.getGroupId() : conv.getPartnerId();
+
+        SwingWorker<List<ChatDataModels.ChatMessage>, Void> worker = new SwingWorker<>() {
+            @Override
+            protected List<ChatDataModels.ChatMessage> doInBackground() throws Exception {
+                if (isGroup) {
+                    return messageDAO.getGroupMessages(currentUserId, targetId);
+                }
+                return messageDAO.getDirectMessages(currentUserId, targetId);
+            }
+
+            @Override
+            protected void done() {
+                if (seq != historyLoadSequence.get() || currentConversation != conv) {
+                    return;
+                }
+                try {
+                    List<ChatDataModels.ChatMessage> loaded = get();
+                    conv.setMessages(new ArrayList<>(loaded));
+                    conv.setMessagesLoaded(true);
+                    syncConversationLastPreviewFromMessages(conv);
+
+                    boolean shouldScrollBottom = (highlightMessageDbId == null || highlightMessageDbId <= 0)
+                            && fallbackIndex < 0;
+                    renderMessages(shouldScrollBottom);
+
+                    if (!shouldScrollBottom) {
+                        applyPostLoadHighlight(highlightMessageDbId, fallbackIndex, highlightKeyword);
+                    }
+
+                    if (listener != null) {
+                        listener.onConversationUpdated(conv);
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String detail = (cause != null && cause.getMessage() != null)
+                            ? cause.getMessage()
+                            : "Không thể tải lịch sử trò chuyện từ cơ sở dữ liệu.";
+                    renderEmptyState("Lỗi tải lịch sử: " + detail);
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    private void applyPostLoadHighlight(Long highlightMessageDbId, int fallbackIndex, String highlightKeyword) {
+        if (highlightMessageDbId != null && highlightMessageDbId > 0) {
+            scrollToAndHighlightMessageById(highlightMessageDbId, highlightKeyword);
+        } else if (fallbackIndex >= 0) {
+            scrollToAndHighlightMessage(fallbackIndex, highlightKeyword);
+        }
+    }
+
+    private void renderEmptyState(String message) {
         messagesPanel.removeAll();
         bubbleList.clear();
 
-        if (currentConversation == null || currentConversation.getMessages().isEmpty()) {
-            JPanel emptyBox = new JPanel(new GridBagLayout());
-            emptyBox.setOpaque(false);
-            JLabel lblEmpty = new JLabel("Chưa có tin nhắn nào. Hãy gửi lời chào đầu tiên! 👋");
-            lblEmpty.setFont(UserUITheme.FONT_BODY);
-            lblEmpty.setForeground(UserUITheme.COLOR_TEXT_MUTED);
-            emptyBox.add(lblEmpty);
-            messagesPanel.add(emptyBox);
-        } else {
-            // Thanh phân cách ngày
-            JPanel dateDivider = new JPanel(new FlowLayout(FlowLayout.CENTER));
-            dateDivider.setOpaque(false);
-            dateDivider.setBorder(new EmptyBorder(6, 0, 10, 0));
+        JPanel emptyBox = new JPanel(new GridBagLayout());
+        emptyBox.setOpaque(false);
+        JLabel lblEmpty = new JLabel(message);
+        lblEmpty.setFont(UserUITheme.FONT_BODY);
+        lblEmpty.setForeground(UserUITheme.COLOR_TEXT_MUTED);
+        emptyBox.add(lblEmpty);
+        messagesPanel.add(emptyBox);
 
-            JLabel lblDate = new JLabel("— Hôm nay —");
-            lblDate.setFont(UserUITheme.FONT_TIMESTAMP);
-            lblDate.setForeground(UserUITheme.COLOR_TEXT_MUTED);
-            dateDivider.add(lblDate);
-            messagesPanel.add(dateDivider);
+        messagesPanel.revalidate();
+        messagesPanel.repaint();
+    }
 
-            // Thêm từng tin nhắn dưới dạng ChatMessageBubble
-            for (ChatDataModels.ChatMessage msg : currentConversation.getMessages()) {
-                ChatMessageBubble bubble = new ChatMessageBubble(msg, new ChatMessageBubble.BubbleListener() {
-                    @Override
-                    public void onDeleteMessage(ChatDataModels.ChatMessage m) {
-                        deleteSingleMessage(m);
-                    }
+    /**
+     * Vẽ lại toàn bộ danh sách bong bóng tin nhắn và cuộn xuống cuối.
+     */
+    public void renderMessages() {
+        renderMessages(true);
+    }
 
-                    @Override
-                    public void onReplyMessage(ChatDataModels.ChatMessage m) {
-                        String sender = m.isSelf() ? "Bạn" : m.getSenderName();
-                        inputArea.setInputText(">> [" + sender + "]: " + (m.getContent().length() > 25 ? m.getContent().substring(0, 22) + "..." : m.getContent()) + " \n");
-                    }
+    /**
+     * Vẽ lại toàn bộ danh sách bong bóng tin nhắn, tùy chọn cuộn xuống cuối.
+     */
+    public void renderMessages(boolean scrollToBottom) {
+        messagesPanel.removeAll();
+        bubbleList.clear();
 
-                    @Override
-                    public void onForwardMessage(ChatDataModels.ChatMessage m) {
-                        JOptionPane.showMessageDialog(ChatAreaPanel.this, "Đã chọn chuyển tiếp tin nhắn:\n\"" + m.getContent() + "\"", "Chuyển tiếp tin nhắn", JOptionPane.INFORMATION_MESSAGE);
-                    }
+        if (currentConversation == null) {
+            renderEmptyState("Chọn một cuộc trò chuyện để bắt đầu nhắn tin.");
+            return;
+        }
 
-                    @Override
-                    public void onPinMessage(ChatDataModels.ChatMessage m) {
-                        JOptionPane.showMessageDialog(ChatAreaPanel.this, "Đã ghim tin nhắn lên đầu cuộc trò chuyện:\n\"" + m.getContent() + "\"", "Ghim tin nhắn", JOptionPane.INFORMATION_MESSAGE);
-                    }
+        if (currentConversation.getMessages().isEmpty()) {
+            renderEmptyState("Chưa có tin nhắn nào. Hãy gửi lời chào đầu tiên!");
+            return;
+        }
 
-                    @Override
-                    public void onDeleteMultipleRequested() {
-                        openDeleteMultipleMessagesDialog();
-                    }
-                });
-                bubbleList.add(bubble);
-                messagesPanel.add(bubble);
+        String lastDateLabel = null;
+        for (ChatDataModels.ChatMessage msg : currentConversation.getMessages()) {
+            String dateLabel = MessageDAO.formatDateDivider(msg.getSentAt());
+            if (!dateLabel.equals(lastDateLabel)) {
+                lastDateLabel = dateLabel;
+                JPanel dateDivider = new JPanel(new FlowLayout(FlowLayout.CENTER));
+                dateDivider.setOpaque(false);
+                dateDivider.setBorder(new EmptyBorder(6, 0, 10, 0));
+
+                JLabel lblDate = new JLabel("— " + dateLabel + " —");
+                lblDate.setFont(UserUITheme.FONT_TIMESTAMP);
+                lblDate.setForeground(UserUITheme.COLOR_TEXT_MUTED);
+                dateDivider.add(lblDate);
+                messagesPanel.add(dateDivider);
             }
+
+            ChatMessageBubble bubble = createBubble(msg);
+            bubbleList.add(bubble);
+            messagesPanel.add(bubble);
         }
 
         messagesPanel.revalidate();
         messagesPanel.repaint();
 
-        // Cuộn xuống dòng cuối cùng
-        SwingUtilities.invokeLater(() -> {
-            JScrollBar vBar = messagesScrollPane.getVerticalScrollBar();
-            vBar.setValue(vBar.getMaximum());
+        if (scrollToBottom) {
+            SwingUtilities.invokeLater(() -> {
+                JScrollBar vBar = messagesScrollPane.getVerticalScrollBar();
+                vBar.setValue(vBar.getMaximum());
+            });
+        }
+    }
+
+    private ChatMessageBubble createBubble(ChatDataModels.ChatMessage msg) {
+        return new ChatMessageBubble(msg, new ChatMessageBubble.BubbleListener() {
+            @Override
+            public void onDeleteMessage(ChatDataModels.ChatMessage m) {
+                deleteSingleMessage(m);
+            }
+
+            @Override
+            public void onReplyMessage(ChatDataModels.ChatMessage m) {
+                String sender = m.isSelf() ? "Bạn" : m.getSenderName();
+                String content = m.getContent() != null ? m.getContent() : "";
+                inputArea.setInputText(">> [" + sender + "]: "
+                        + (content.length() > 25 ? content.substring(0, 22) + "..." : content) + " \n");
+            }
+
+            @Override
+            public void onForwardMessage(ChatDataModels.ChatMessage m) {
+                JOptionPane.showMessageDialog(ChatAreaPanel.this,
+                        "Đã chọn chuyển tiếp tin nhắn:\n\"" + m.getContent() + "\"",
+                        "Chuyển tiếp tin nhắn", JOptionPane.INFORMATION_MESSAGE);
+            }
+
+            @Override
+            public void onPinMessage(ChatDataModels.ChatMessage m) {
+                JOptionPane.showMessageDialog(ChatAreaPanel.this,
+                        "Đã ghim tin nhắn lên đầu cuộc trò chuyện:\n\"" + m.getContent() + "\"",
+                        "Ghim tin nhắn", JOptionPane.INFORMATION_MESSAGE);
+            }
+
+            @Override
+            public void onDeleteMultipleRequested() {
+                openDeleteMultipleMessagesDialog();
+            }
         });
     }
 
     /**
-     * Xóa 1 tin nhắn cụ thể khỏi cuộc trò chuyện (Mục 11e)
+     * Thêm một tin nhắn realtime vừa nhận từ Socket vào cuộc trò chuyện tương ứng (tránh trùng lặp theo {@code dbId}).
      */
-    private void deleteSingleMessage(ChatDataModels.ChatMessage msg) {
-        if (currentConversation == null) return;
-
-        currentConversation.getMessages().remove(msg);
-        if (currentConversation.getMessages().isEmpty()) {
-            currentConversation.setLastMessage("(Không có tin nhắn)");
-        } else {
-            ChatDataModels.ChatMessage last = currentConversation.getMessages().get(currentConversation.getMessages().size() - 1);
-            currentConversation.setLastMessage((last.isSelf() ? "Bạn: " : "") + last.getContent());
-            currentConversation.setLastMessageTime(last.getTimestamp());
+    public void appendRealtimeMessage(ChatDataModels.Conversation targetConv, ChatDataModels.ChatMessage incomingMsg) {
+        if (targetConv == null || incomingMsg == null) {
+            return;
         }
-
-        renderMessages();
-        JOptionPane.showMessageDialog(this, "Đã xóa tin nhắn thành công!", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+        if (incomingMsg.getDbId() > 0) {
+            for (ChatDataModels.ChatMessage existing : targetConv.getMessages()) {
+                if (existing.getDbId() == incomingMsg.getDbId()) {
+                    return;
+                }
+            }
+        }
+        targetConv.getMessages().add(incomingMsg);
+        if (currentConversation == targetConv) {
+            boolean keepSearchView = searchBar.isVisible() && !activeSearchKeyword.isEmpty();
+            renderMessages(!keepSearchView);
+            if (keepSearchView) {
+                performSearch(activeSearchKeyword);
+            }
+        }
     }
 
     /**
-     * Hộp thoại chọn và xóa một hoặc vài dòng tin nhắn (Mục 11e)
+     * Xóa 1 tin nhắn cụ thể ở phía người dùng hiện tại qua bảng {@code message_deletions} (U11e).
+     * Không xóa cứng bảng {@code messages}.
+     */
+    private void deleteSingleMessage(ChatDataModels.ChatMessage msg) {
+        if (currentConversation == null || msg == null) return;
+
+        final ChatDataModels.Conversation targetConv = currentConversation;
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+
+        if (currentUserId <= 0 || msg.getDbId() <= 0) {
+            targetConv.getMessages().remove(msg);
+            syncConversationLastPreviewFromMessages(targetConv);
+            if (currentConversation == targetConv) {
+                renderMessages(false);
+            }
+            if (listener != null) listener.onConversationUpdated(targetConv);
+            return;
+        }
+
+        SwingWorker<Void, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                messageDAO.deleteMessageForUser(currentUserId, msg.getDbId());
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    targetConv.getMessages().remove(msg);
+                    syncConversationLastPreviewFromMessages(targetConv);
+                    if (currentConversation == targetConv) {
+                        renderMessages(false);
+                    }
+                    if (listener != null) {
+                        listener.onConversationUpdated(targetConv);
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    JOptionPane.showMessageDialog(
+                            ChatAreaPanel.this,
+                            "Không thể xóa tin nhắn:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                            "Lỗi hệ thống",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
+    }
+
+    /**
+     * Hộp thoại chọn và xóa một hoặc nhiều dòng tin nhắn ở phía người dùng hiện tại (U11e).
      */
     public void openDeleteMultipleMessagesDialog() {
         if (currentConversation == null || currentConversation.getMessages().isEmpty()) {
@@ -273,8 +511,9 @@ public class ChatAreaPanel extends JPanel {
             return;
         }
 
+        final ChatDataModels.Conversation targetConv = currentConversation;
         Window parentWindow = SwingUtilities.getWindowAncestor(this);
-        JDialog dialog = new JDialog(parentWindow, "Chọn một hoặc nhiều tin nhắn cần xóa (Mục 11e)", Dialog.ModalityType.APPLICATION_MODAL);
+        JDialog dialog = new JDialog(parentWindow, "Chọn một hoặc nhiều tin nhắn cần xóa (U11e)", Dialog.ModalityType.APPLICATION_MODAL);
         dialog.setSize(520, 500);
         dialog.setLocationRelativeTo(parentWindow);
         dialog.setLayout(new BorderLayout());
@@ -282,7 +521,7 @@ public class ChatAreaPanel extends JPanel {
         JPanel header = new JPanel(new BorderLayout());
         header.setBackground(UserUITheme.COLOR_SIDEBAR);
         header.setBorder(new EmptyBorder(14, 18, 14, 18));
-        JLabel lblTitle = new JLabel("Chọn các dòng tin nhắn cần xóa");
+        JLabel lblTitle = new JLabel("Chọn các dòng tin nhắn cần xóa ở phía bạn");
         lblTitle.setFont(UserUITheme.FONT_TITLE_SMALL);
         lblTitle.setForeground(Color.WHITE);
         header.add(lblTitle, BorderLayout.WEST);
@@ -294,12 +533,14 @@ public class ChatAreaPanel extends JPanel {
         listPanel.setBorder(new EmptyBorder(10, 14, 10, 14));
 
         List<JCheckBox> checkBoxes = new ArrayList<>();
-        List<ChatDataModels.ChatMessage> messages = currentConversation.getMessages();
+        List<ChatDataModels.ChatMessage> snapshot = new ArrayList<>(targetConv.getMessages());
 
-        for (ChatDataModels.ChatMessage m : messages) {
-            String sender = m.isSelf() ? "Bạn" : m.getSenderName();
-            String snippet = m.getContent().length() > 60 ? m.getContent().substring(0, 57) + "..." : m.getContent();
-            String labelText = "<html><b>" + sender + "</b> (" + m.getTimestamp() + "): " + snippet + "</html>";
+        for (ChatDataModels.ChatMessage m : snapshot) {
+            String sender = m.isSelf() ? "Bạn" : (m.getSenderName() != null ? m.getSenderName() : "Người dùng");
+            String rawContent = m.getContent() != null ? m.getContent() : "";
+            String snippet = rawContent.length() > 60 ? rawContent.substring(0, 57) + "..." : rawContent;
+            String labelText = "<html><b>" + escapeHtml(sender) + "</b> (" + escapeHtml(m.getTimestamp()) + "): "
+                    + escapeHtml(snippet) + "</html>";
             JCheckBox chk = new JCheckBox(labelText);
             chk.setFont(UserUITheme.FONT_BODY);
             chk.setOpaque(false);
@@ -310,6 +551,7 @@ public class ChatAreaPanel extends JPanel {
 
         JScrollPane scroll = new JScrollPane(listPanel);
         scroll.setBorder(null);
+        scroll.getVerticalScrollBar().setUnitIncrement(14);
         dialog.add(scroll, BorderLayout.CENTER);
 
         JPanel bottomBar = new JPanel(new BorderLayout());
@@ -341,9 +583,14 @@ public class ChatAreaPanel extends JPanel {
         btnDeleteSelected.setBorder(new EmptyBorder(6, 14, 6, 14));
         btnDeleteSelected.addActionListener(e -> {
             List<ChatDataModels.ChatMessage> toRemove = new ArrayList<>();
+            List<Long> dbIds = new ArrayList<>();
             for (int i = 0; i < checkBoxes.size(); i++) {
                 if (checkBoxes.get(i).isSelected()) {
-                    toRemove.add(messages.get(i));
+                    ChatDataModels.ChatMessage m = snapshot.get(i);
+                    toRemove.add(m);
+                    if (m.getDbId() > 0) {
+                        dbIds.add(m.getDbId());
+                    }
                 }
             }
 
@@ -354,25 +601,70 @@ public class ChatAreaPanel extends JPanel {
 
             int confirm = JOptionPane.showConfirmDialog(
                     dialog,
-                    "Bạn có chắc muốn xóa " + toRemove.size() + " tin nhắn đã chọn?",
+                    "Bạn có chắc muốn xóa " + toRemove.size() + " tin nhắn đã chọn ở phía bạn?",
                     "Xác nhận xóa",
                     JOptionPane.YES_NO_OPTION,
                     JOptionPane.WARNING_MESSAGE
             );
 
-            if (confirm == JOptionPane.YES_OPTION) {
-                messages.removeAll(toRemove);
-                if (messages.isEmpty()) {
-                    currentConversation.setLastMessage("(Không có tin nhắn)");
-                } else {
-                    ChatDataModels.ChatMessage last = messages.get(messages.size() - 1);
-                    currentConversation.setLastMessage((last.isSelf() ? "Bạn: " : "") + last.getContent());
-                    currentConversation.setLastMessageTime(last.getTimestamp());
-                }
-                renderMessages();
-                dialog.dispose();
-                JOptionPane.showMessageDialog(ChatAreaPanel.this, "Đã xóa " + toRemove.size() + " tin nhắn thành công!", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+            if (confirm != JOptionPane.YES_OPTION) {
+                return;
             }
+
+            long currentUserId = UserSession.getInstance().getCurrentUserId();
+            if (currentUserId <= 0 || dbIds.isEmpty()) {
+                targetConv.getMessages().removeAll(toRemove);
+                syncConversationLastPreviewFromMessages(targetConv);
+                if (currentConversation == targetConv) {
+                    renderMessages(false);
+                }
+                if (listener != null) listener.onConversationUpdated(targetConv);
+                dialog.dispose();
+                JOptionPane.showMessageDialog(ChatAreaPanel.this,
+                        "Đã xóa " + toRemove.size() + " tin nhắn thành công!",
+                        "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+                return;
+            }
+
+            btnDeleteSelected.setEnabled(false);
+            SwingWorker<Void, Void> worker = new SwingWorker<>() {
+                @Override
+                protected Void doInBackground() throws Exception {
+                    messageDAO.deleteMessagesForUser(currentUserId, dbIds);
+                    return null;
+                }
+
+                @Override
+                protected void done() {
+                    btnDeleteSelected.setEnabled(true);
+                    try {
+                        get();
+                        targetConv.getMessages().removeAll(toRemove);
+                        syncConversationLastPreviewFromMessages(targetConv);
+                        if (currentConversation == targetConv) {
+                            renderMessages(false);
+                        }
+                        if (listener != null) {
+                            listener.onConversationUpdated(targetConv);
+                        }
+                        dialog.dispose();
+                        JOptionPane.showMessageDialog(ChatAreaPanel.this,
+                                "Đã xóa " + toRemove.size() + " tin nhắn ở phía bạn!",
+                                "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    } catch (ExecutionException ex) {
+                        Throwable cause = ex.getCause();
+                        JOptionPane.showMessageDialog(
+                                dialog,
+                                "Không thể xóa các tin nhắn đã chọn:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                                "Lỗi hệ thống",
+                                JOptionPane.ERROR_MESSAGE
+                        );
+                    }
+                }
+            };
+            worker.execute();
         });
 
         btnBox.add(btnCancel);
@@ -387,32 +679,29 @@ public class ChatAreaPanel extends JPanel {
      * Bật/Tắt thanh tìm kiếm
      */
     private void toggleSearchBar() {
-        boolean show = !searchBar.isVisible();
-        searchBar.setVisible(show);
-        if (show) {
-            searchBar.focusAndSelect();
+        if (searchBar.isVisible()) {
+            closeSearchBar();
         } else {
-            resetSearchState();
+            openSearchBar();
         }
-        revalidate();
-        repaint();
     }
 
     /**
-     * Thực hiện tìm kiếm tin nhắn theo từ khóa (Mục 11f)
+     * Thực hiện tìm kiếm tin nhắn theo từ khóa trong cuộc trò chuyện hiện tại (U11f).
      */
     private void performSearch(String keyword) {
         clearHighlights();
         matchedBubbleIndices.clear();
         currentMatchPointer = -1;
+        activeSearchKeyword = (keyword != null) ? keyword.trim() : "";
 
-        if (keyword.isEmpty()) {
+        if (activeSearchKeyword.isEmpty()) {
             searchBar.resetStatus();
             return;
         }
 
         for (int i = 0; i < bubbleList.size(); i++) {
-            if (bubbleList.get(i).matchesKeyword(keyword)) {
+            if (bubbleList.get(i).matchesKeyword(activeSearchKeyword)) {
                 matchedBubbleIndices.add(i);
             }
         }
@@ -427,16 +716,16 @@ public class ChatAreaPanel extends JPanel {
     }
 
     /**
-     * Điều hướng Lên / Xuống qua các kết quả khớp từ khóa
+     * Điều hướng Lên (-1) / Xuống (+1) qua các kết quả khớp từ khóa.
      */
     private void navigateMatch(int direction) {
         if (matchedBubbleIndices.isEmpty()) return;
 
         currentMatchPointer += direction;
         if (currentMatchPointer >= matchedBubbleIndices.size()) {
-            currentMatchPointer = 0; // Vòng lại đầu
+            currentMatchPointer = 0;
         } else if (currentMatchPointer < 0) {
-            currentMatchPointer = matchedBubbleIndices.size() - 1; // Vòng xuống cuối
+            currentMatchPointer = matchedBubbleIndices.size() - 1;
         }
 
         focusMatchedBubble(currentMatchPointer);
@@ -445,17 +734,36 @@ public class ChatAreaPanel extends JPanel {
 
     private void focusMatchedBubble(int pointerIndex) {
         clearHighlights();
-        if (pointerIndex >= 0 && pointerIndex < matchedBubbleIndices.size()) {
-            int bubbleIdx = matchedBubbleIndices.get(pointerIndex);
-            ChatMessageBubble bubble = bubbleList.get(bubbleIdx);
-            bubble.setHighlighted(true);
-
-            // Tự động cuộn đến tin nhắn
-            SwingUtilities.invokeLater(() -> {
-                Rectangle bounds = bubble.getBounds();
-                messagesPanel.scrollRectToVisible(bounds);
-            });
+        if (pointerIndex < 0 || pointerIndex >= matchedBubbleIndices.size()) {
+            return;
         }
+        int activeBubbleIdx = matchedBubbleIndices.get(pointerIndex);
+        for (int idx : matchedBubbleIndices) {
+            boolean isCurrent = (idx == activeBubbleIdx);
+            bubbleList.get(idx).setSearchHighlight(isCurrent, activeSearchKeyword);
+        }
+        scrollBubbleIntoCenter(bubbleList.get(activeBubbleIdx));
+    }
+
+    private void scrollBubbleIntoCenter(ChatMessageBubble bubble) {
+        if (bubble == null) return;
+        SwingUtilities.invokeLater(() -> {
+            messagesPanel.revalidate();
+            Rectangle bounds = bubble.getBounds();
+            if (bounds.height <= 0) {
+                return;
+            }
+            JViewport viewport = messagesScrollPane.getViewport();
+            int viewHeight = viewport.getExtentSize().height;
+            int panelHeight = messagesPanel.getHeight();
+            if (viewHeight > 0 && panelHeight > viewHeight) {
+                int maxY = Math.max(0, panelHeight - viewHeight);
+                int targetY = Math.max(0, Math.min(maxY, bounds.y - Math.max(0, (viewHeight - bounds.height) / 2)));
+                viewport.setViewPosition(new Point(0, targetY));
+            } else {
+                messagesPanel.scrollRectToVisible(bounds);
+            }
+        });
     }
 
     private void clearHighlights() {
@@ -468,6 +776,7 @@ public class ChatAreaPanel extends JPanel {
         clearHighlights();
         matchedBubbleIndices.clear();
         currentMatchPointer = -1;
+        activeSearchKeyword = "";
         searchBar.resetStatus();
     }
 
@@ -482,32 +791,111 @@ public class ChatAreaPanel extends JPanel {
         dialog.setVisible(true);
     }
 
+    /**
+     * Gửi tin nhắn: lưu PostgreSQL qua {@link MessageDAO} rồi đẩy gói Socket realtime qua {@link ChatClient} (U11a–b).
+     */
     public void sendMessage(String text) {
-        if (currentConversation == null || text.trim().isEmpty()) return;
-
-        DateTimeFormatter dtf = DateTimeFormatter.ofPattern("HH:mm");
-        String timeNow = LocalTime.now().format(dtf);
-
-        ChatDataModels.ChatMessage newMsg = new ChatDataModels.ChatMessage("Nguyễn Văn An", text, timeNow, true);
-        currentConversation.getMessages().add(newMsg);
-        currentConversation.setLastMessage("Bạn: " + text);
-        currentConversation.setLastMessageTime(timeNow);
-
-        renderMessages();
-
-        if (listener != null) {
-            listener.onMessageSent(currentConversation, text);
+        if (currentConversation == null || text == null || text.trim().isEmpty()) {
+            return;
         }
+
+        final String trimmed = text.trim();
+        final ChatDataModels.Conversation targetConv = currentConversation;
+        final long currentUserId = UserSession.getInstance().getCurrentUserId();
+        final String currentDisplayName = UserSession.getInstance().getCurrentFullName() != null
+                ? UserSession.getInstance().getCurrentFullName()
+                : "Bạn";
+
+        boolean hasDbTarget = currentUserId > 0
+                && ((targetConv.isGroup() && targetConv.getGroupId() > 0)
+                || (!targetConv.isGroup() && targetConv.getPartnerId() > 0));
+
+        if (!hasDbTarget) {
+            // Dự phòng cho chế độ preview không đăng nhập (TestScreens)
+            String timeNow = LocalTime.now().format(DateTimeFormatter.ofPattern("HH:mm"));
+            ChatDataModels.ChatMessage newMsg = new ChatDataModels.ChatMessage(currentDisplayName, trimmed, timeNow, true);
+            targetConv.getMessages().add(newMsg);
+            targetConv.setLastMessage("Bạn: " + trimmed);
+            targetConv.setLastMessageTime(timeNow);
+            renderMessages(true);
+            if (listener != null) {
+                listener.onMessageSent(targetConv, trimmed);
+            }
+            return;
+        }
+
+        SwingWorker<ChatDataModels.ChatMessage, Void> worker = new SwingWorker<>() {
+            @Override
+            protected ChatDataModels.ChatMessage doInBackground() throws Exception {
+                ChatDataModels.ChatMessage saved;
+                ChatClient client = UserSession.getInstance().getChatClient();
+
+                if (!targetConv.isGroup()) {
+                    long partnerId = targetConv.getPartnerId();
+                    saved = messageDAO.sendPrivateMessage(currentUserId, partnerId, currentDisplayName, trimmed);
+                    if (client != null && client.isConnected()) {
+                        String isoTs = saved.getSentAt() != null
+                                ? saved.getSentAt().toInstant().toString()
+                                : Instant.now().toString();
+                        client.sendPrivateMessage(saved.getDbId(), partnerId, saved.getContent(), isoTs);
+                    }
+                } else {
+                    long groupId = targetConv.getGroupId();
+                    saved = messageDAO.sendGroupMessage(
+                            currentUserId, groupId, currentDisplayName, trimmed, false, null, null);
+                    if (client != null && client.isConnected()) {
+                        String isoTs = saved.getSentAt() != null
+                                ? saved.getSentAt().toInstant().toString()
+                                : Instant.now().toString();
+                        client.sendGroupMessage(
+                                saved.getDbId(), groupId, targetConv.getTitle(), saved.getContent(),
+                                false, null, null, isoTs);
+                    }
+                }
+                return saved;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    ChatDataModels.ChatMessage saved = get();
+                    appendRealtimeMessage(targetConv, saved);
+                    targetConv.setLastMessage("Bạn: " + saved.getContent());
+                    targetConv.setLastMessageTime(MessageDAO.formatConversationTime(saved.getSentAt()));
+                    targetConv.setLastActivityAt(saved.getSentAt());
+
+                    if (listener != null) {
+                        listener.onMessageSent(targetConv, saved.getContent());
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String detail = (cause != null && cause.getMessage() != null)
+                            ? cause.getMessage() : ex.getMessage();
+                    if (inputArea.getInputText().isEmpty()) {
+                        inputArea.setInputText(trimmed);
+                    }
+                    JOptionPane.showMessageDialog(
+                            ChatAreaPanel.this,
+                            "Không thể gửi tin nhắn:\n" + detail,
+                            "Lỗi gửi tin nhắn",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
     }
 
     private void handleClearHistory() {
         if (currentConversation == null) return;
 
-        Object[] options = {"Xóa toàn bộ lịch sử (Mục 11d)", "Chọn vài tin nhắn để xóa (Mục 11e)", "Hủy"};
+        Object[] options = {"Xóa toàn bộ lịch sử (U11d)", "Chọn vài tin nhắn để xóa (U11e)", "Hủy"};
         int selected = JOptionPane.showOptionDialog(
                 this,
                 "Bạn muốn xóa lịch sử cuộc trò chuyện với \"" + currentConversation.getTitle() + "\" theo hình thức nào?",
-                "Quản lý xóa lịch sử trò chuyện (Mục 11d, 11e)",
+                "Quản lý xóa lịch sử trò chuyện (U11d, U11e)",
                 JOptionPane.DEFAULT_OPTION,
                 JOptionPane.QUESTION_MESSAGE,
                 null,
@@ -515,51 +903,167 @@ public class ChatAreaPanel extends JPanel {
                 options[0]
         );
 
-        if (selected == 0) { // Xóa toàn bộ
+        if (selected == 0) {
             int confirm = JOptionPane.showConfirmDialog(
                     this,
-                    "Bạn có chắc chắn muốn XÓA TOÀN BỘ lịch sử chat với \"" + currentConversation.getTitle() + "\"?\n"
-                            + "Hành động này sẽ xóa sạch tất cả tin nhắn và không thể khôi phục.",
+                    "Bạn có chắc chắn muốn XÓA TOÀN BỘ lịch sử chat với \"" + currentConversation.getTitle() + "\" ở phía bạn?\n"
+                            + "Tin nhắn sẽ được ẩn khỏi lịch sử của bạn (đối phương vẫn giữ nguyên lịch sử).",
                     "Xác nhận xóa toàn bộ lịch sử",
                     JOptionPane.YES_NO_OPTION,
-                    JOptionPane.ERROR_MESSAGE
+                    JOptionPane.WARNING_MESSAGE
             );
             if (confirm == JOptionPane.YES_OPTION) {
-                currentConversation.getMessages().clear();
-                currentConversation.setLastMessage("(Đã xóa toàn bộ lịch sử trò chuyện)");
-                renderMessages();
-                JOptionPane.showMessageDialog(this, "Đã xóa toàn bộ lịch sử trò chuyện.", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+                clearConversationHistory(currentConversation);
             }
-        } else if (selected == 1) { // Chọn một hoặc vài dòng
+        } else if (selected == 1) {
             openDeleteMultipleMessagesDialog();
         }
     }
 
+    /**
+     * Xóa toàn bộ lịch sử trò chuyện ở phía người dùng hiện tại qua bảng {@code conversation_clears} (U11d).
+     * Không xóa cứng bảng {@code messages}.
+     */
+    public void clearConversationHistory(ChatDataModels.Conversation targetConv) {
+        if (targetConv == null) return;
+
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        boolean hasDbTarget = currentUserId > 0
+                && ((targetConv.isGroup() && targetConv.getGroupId() > 0)
+                || (!targetConv.isGroup() && targetConv.getPartnerId() > 0));
+
+        if (!hasDbTarget) {
+            targetConv.getMessages().clear();
+            targetConv.setLastMessage("(Đã xóa toàn bộ lịch sử trò chuyện)");
+            targetConv.setLastMessageTime("");
+            if (currentConversation == targetConv) {
+                renderMessages(false);
+            }
+            if (listener != null) listener.onConversationUpdated(targetConv);
+            JOptionPane.showMessageDialog(this, "Đã xóa toàn bộ lịch sử trò chuyện.", "Thông báo", JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+
+        SwingWorker<Void, Void> worker = new SwingWorker<>() {
+            @Override
+            protected Void doInBackground() throws Exception {
+                if (targetConv.isGroup()) {
+                    messageDAO.clearGroupConversation(currentUserId, targetConv.getGroupId());
+                } else {
+                    messageDAO.clearDirectConversation(currentUserId, targetConv.getPartnerId());
+                }
+                return null;
+            }
+
+            @Override
+            protected void done() {
+                try {
+                    get();
+                    targetConv.getMessages().clear();
+                    targetConv.setLastMessage("(Đã xóa lịch sử trò chuyện)");
+                    targetConv.setLastMessageTime("");
+                    if (currentConversation == targetConv) {
+                        resetSearchState();
+                        renderMessages(false);
+                    }
+                    if (listener != null) {
+                        listener.onConversationUpdated(targetConv);
+                    }
+                    JOptionPane.showMessageDialog(
+                            ChatAreaPanel.this,
+                            "Đã xóa toàn bộ lịch sử trò chuyện ở phía bạn.",
+                            "Thông báo",
+                            JOptionPane.INFORMATION_MESSAGE
+                    );
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    JOptionPane.showMessageDialog(
+                            ChatAreaPanel.this,
+                            "Không thể xóa lịch sử trò chuyện:\n" + (cause != null ? cause.getMessage() : ex.getMessage()),
+                            "Lỗi hệ thống",
+                            JOptionPane.ERROR_MESSAGE
+                    );
+                }
+            }
+        };
+        worker.execute();
+    }
+
     private void handleReportSpam() {
         if (currentConversation == null) return;
-        Window parentWindow = SwingUtilities.getWindowAncestor(this);
-        SpamReportDialog dialog = new SpamReportDialog(parentWindow, currentConversation, "nguyen_van_a", report -> {
-            if (listener != null) {
-                listener.onSpamReported(currentConversation);
-            }
-        });
-        dialog.setVisible(true);
+        if (listener != null) {
+            listener.onSpamReported(currentConversation);
+        }
     }
 
     /**
-     * Cuộn đến và làm nổi bật một tin nhắn cụ thể (dùng khi chọn kết quả Tìm kiếm toàn cục)
+     * Cuộn đến và làm nổi bật tin nhắn theo {@code messages.id} trong DB (dùng cho Global Search U11g).
+     */
+    public void scrollToAndHighlightMessageById(long messageDbId) {
+        scrollToAndHighlightMessageById(messageDbId, null);
+    }
+
+    /**
+     * Cuộn đến và làm nổi bật tin nhắn theo {@code messages.id} kèm tô sáng từ khóa.
+     */
+    public void scrollToAndHighlightMessageById(long messageDbId, String keyword) {
+        if (messageDbId <= 0) return;
+        for (int i = 0; i < bubbleList.size(); i++) {
+            ChatMessageBubble bubble = bubbleList.get(i);
+            if (bubble.getMessage() != null && bubble.getMessage().getDbId() == messageDbId) {
+                scrollToAndHighlightMessage(i, keyword);
+                return;
+            }
+        }
+    }
+
+    /**
+     * Cuộn đến và làm nổi bật một tin nhắn cụ thể theo chỉ số bong bóng.
      */
     public void scrollToAndHighlightMessage(int messageIndex) {
+        scrollToAndHighlightMessage(messageIndex, null);
+    }
+
+    public void scrollToAndHighlightMessage(int messageIndex, String keyword) {
         if (messageIndex >= 0 && messageIndex < bubbleList.size()) {
             clearHighlights();
             ChatMessageBubble bubble = bubbleList.get(messageIndex);
-            bubble.setHighlighted(true);
-
-            SwingUtilities.invokeLater(() -> {
-                Rectangle bounds = bubble.getBounds();
-                messagesPanel.scrollRectToVisible(bounds);
-            });
+            bubble.setSearchHighlight(true, keyword);
+            scrollBubbleIntoCenter(bubble);
         }
+    }
+
+    private void syncConversationLastPreviewFromMessages(ChatDataModels.Conversation conv) {
+        if (conv == null) return;
+        List<ChatDataModels.ChatMessage> msgs = conv.getMessages();
+        if (msgs.isEmpty()) {
+            conv.setLastMessage("(Chưa có tin nhắn)");
+            conv.setLastMessageTime("");
+        } else {
+            ChatDataModels.ChatMessage last = msgs.get(msgs.size() - 1);
+            String prefix;
+            if (last.isSelf()) {
+                prefix = "Bạn: ";
+            } else if (conv.isGroup() && last.getSenderName() != null && !last.getSenderName().isBlank()) {
+                prefix = last.getSenderName() + ": ";
+            } else {
+                prefix = "";
+            }
+            conv.setLastMessage(prefix + (last.getContent() != null ? last.getContent() : ""));
+            if (last.getSentAt() != null) {
+                conv.setLastMessageTime(MessageDAO.formatConversationTime(last.getSentAt()));
+                conv.setLastActivityAt(last.getSentAt());
+            } else {
+                conv.setLastMessageTime(last.getTimestamp() != null ? last.getTimestamp() : "");
+            }
+        }
+    }
+
+    private static String escapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     public ChatDataModels.Conversation getCurrentConversation() {

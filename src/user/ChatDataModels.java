@@ -1,6 +1,7 @@
 package user;
 
 import java.awt.Color;
+import java.sql.Timestamp;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -14,10 +15,12 @@ public class ChatDataModels {
      */
     public static class Conversation {
         private String id;
+        private long dbId = -1L;
         private String title;
         private String subtitle;
         private String lastMessage;
         private String lastMessageTime;
+        private Timestamp lastActivityAt;
         private int unreadCount;
         private boolean isGroup;
         private boolean isOnline;
@@ -28,9 +31,18 @@ public class ChatDataModels {
         private long partnerId = -1L;
         private String partnerUsername;
         private long groupId = -1L;
+        private boolean messagesLoaded = false;
         private List<ChatMessage> messages = new ArrayList<>();
         private List<String> members = new ArrayList<>();
         private List<GroupMember> groupMembers = new ArrayList<>();
+
+        public static String directKey(long partnerId) {
+            return "direct_" + partnerId;
+        }
+
+        public static String groupKey(long groupId) {
+            return "group_" + groupId;
+        }
 
         public Conversation(String id, String title, String subtitle, String lastMessage,
                             String lastMessageTime, int unreadCount, boolean isGroup,
@@ -51,6 +63,12 @@ public class ChatDataModels {
         public String getId() { return id; }
         public void setId(String id) { this.id = id; }
 
+        public long getDbId() {
+            if (dbId > 0) return dbId;
+            return isGroup ? groupId : partnerId;
+        }
+        public void setDbId(long dbId) { this.dbId = dbId; }
+
         public String getTitle() { return title; }
         public void setTitle(String title) { this.title = title; }
 
@@ -62,6 +80,9 @@ public class ChatDataModels {
 
         public String getLastMessageTime() { return lastMessageTime; }
         public void setLastMessageTime(String lastMessageTime) { this.lastMessageTime = lastMessageTime; }
+
+        public Timestamp getLastActivityAt() { return lastActivityAt; }
+        public void setLastActivityAt(Timestamp lastActivityAt) { this.lastActivityAt = lastActivityAt; }
 
         public int getUnreadCount() { return unreadCount; }
         public void setUnreadCount(int unreadCount) { this.unreadCount = unreadCount; }
@@ -85,13 +106,26 @@ public class ChatDataModels {
         public void setAddress(String address) { this.address = address; }
 
         public long getPartnerId() { return partnerId; }
-        public void setPartnerId(long partnerId) { this.partnerId = partnerId; }
+        public void setPartnerId(long partnerId) {
+            this.partnerId = partnerId;
+            if (!isGroup && partnerId > 0) {
+                this.dbId = partnerId;
+            }
+        }
 
         public String getPartnerUsername() { return partnerUsername; }
         public void setPartnerUsername(String partnerUsername) { this.partnerUsername = partnerUsername; }
 
         public long getGroupId() { return groupId; }
-        public void setGroupId(long groupId) { this.groupId = groupId; }
+        public void setGroupId(long groupId) {
+            this.groupId = groupId;
+            if (isGroup && groupId > 0) {
+                this.dbId = groupId;
+            }
+        }
+
+        public boolean isMessagesLoaded() { return messagesLoaded; }
+        public void setMessagesLoaded(boolean messagesLoaded) { this.messagesLoaded = messagesLoaded; }
 
         public List<ChatMessage> getMessages() { return messages; }
         public void setMessages(List<ChatMessage> messages) { this.messages = messages; }
@@ -177,22 +211,75 @@ public class ChatDataModels {
      * Mô hình một tin nhắn trong cuộc trò chuyện
      */
     public static class ChatMessage {
+        private long dbId = -1L;
+        private long senderId = -1L;
+        private long partnerId = -1L;
+        private long groupId = -1L;
         private String senderName;
         private String content;
         private String timestamp;
+        private Timestamp sentAt;
         private boolean isSelf;
+        private boolean isEncrypted;
+        private String iv;
+        private Integer keyVersion;
 
         public ChatMessage(String senderName, String content, String timestamp, boolean isSelf) {
+            this(-1L, -1L, -1L, -1L, senderName, content, timestamp, null, isSelf, false, null, null);
+        }
+
+        public ChatMessage(long dbId, long senderId, long partnerId, long groupId,
+                           String senderName, String content, String timestamp, Timestamp sentAt,
+                           boolean isSelf, boolean isEncrypted, String iv, Integer keyVersion) {
+            this.dbId = dbId;
+            this.senderId = senderId;
+            this.partnerId = partnerId;
+            this.groupId = groupId;
             this.senderName = senderName;
             this.content = content;
             this.timestamp = timestamp;
+            this.sentAt = sentAt;
             this.isSelf = isSelf;
+            this.isEncrypted = isEncrypted;
+            this.iv = iv;
+            this.keyVersion = keyVersion;
         }
 
+        public long getDbId() { return dbId; }
+        public void setDbId(long dbId) { this.dbId = dbId; }
+
+        public long getSenderId() { return senderId; }
+        public void setSenderId(long senderId) { this.senderId = senderId; }
+
+        public long getPartnerId() { return partnerId; }
+        public void setPartnerId(long partnerId) { this.partnerId = partnerId; }
+
+        public long getGroupId() { return groupId; }
+        public void setGroupId(long groupId) { this.groupId = groupId; }
+
         public String getSenderName() { return senderName; }
+        public void setSenderName(String senderName) { this.senderName = senderName; }
+
         public String getContent() { return content; }
+        public void setContent(String content) { this.content = content; }
+
         public String getTimestamp() { return timestamp; }
+        public void setTimestamp(String timestamp) { this.timestamp = timestamp; }
+
+        public Timestamp getSentAt() { return sentAt; }
+        public void setSentAt(Timestamp sentAt) { this.sentAt = sentAt; }
+
         public boolean isSelf() { return isSelf; }
+        public void setSelf(boolean self) { isSelf = self; }
+
+        public boolean isEncrypted() { return isEncrypted; }
+        public void setEncrypted(boolean encrypted) { isEncrypted = encrypted; }
+
+        public String getIv() { return iv; }
+        public void setIv(String iv) { this.iv = iv; }
+
+        public Integer getKeyVersion() { return keyVersion; }
+        public void setKeyVersion(Integer keyVersion) { this.keyVersion = keyVersion; }
     }
 
     /**
@@ -347,6 +434,7 @@ public class ChatDataModels {
      * Mô hình thành viên trong nhóm chat
      */
     public static class GroupMember {
+        private long userId = -1L;
         private String username;
         private String displayName;
         private boolean isAdmin;
@@ -354,16 +442,24 @@ public class ChatDataModels {
         private boolean isOnline;
 
         public GroupMember(String username, String displayName, boolean isAdmin) {
-            this(username, displayName, isAdmin, true);
+            this(-1L, username, displayName, isAdmin, true);
         }
 
         public GroupMember(String username, String displayName, boolean isAdmin, boolean isOnline) {
+            this(-1L, username, displayName, isAdmin, isOnline);
+        }
+
+        public GroupMember(long userId, String username, String displayName, boolean isAdmin, boolean isOnline) {
+            this.userId = userId;
             this.username = username;
             this.displayName = displayName;
             this.isAdmin = isAdmin;
             this.isOnline = isOnline;
             this.avatarColor = AvatarComponent.generateColor(displayName);
         }
+
+        public long getUserId() { return userId; }
+        public void setUserId(long userId) { this.userId = userId; }
 
         public String getUsername() { return username; }
         public void setUsername(String username) { this.username = username; }
@@ -440,6 +536,7 @@ public class ChatDataModels {
         public Conversation getConversation() { return conversation; }
         public ChatMessage getMessage() { return message; }
         public int getMessageIndex() { return messageIndex; }
+        public long getMessageDbId() { return message != null ? message.getDbId() : -1L; }
         public String getMatchSnippet() { return matchSnippet; }
     }
 }

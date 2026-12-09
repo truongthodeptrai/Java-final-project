@@ -2,6 +2,8 @@ package user;
 
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import java.awt.*;
 import java.awt.event.KeyAdapter;
 import java.awt.event.KeyEvent;
@@ -23,6 +25,8 @@ public class ChatSearchBar extends JPanel {
         void onCloseSearch();
     }
 
+    private static final String PLACEHOLDER = "Nhập từ khóa tìm trong đoạn chat này...";
+
     private final SearchListener listener;
 
     private final JTextField txtKeyword;
@@ -31,6 +35,10 @@ public class ChatSearchBar extends JPanel {
     private final JButton btnNext;
     private final JLabel lblMatchStatus;
     private final JButton btnClose;
+
+    private String lastSearchedKeyword = "";
+    private int lastTotalMatches = 0;
+    private boolean suppressDocumentEvent = false;
 
     public ChatSearchBar(SearchListener listener) {
         this.listener = listener;
@@ -49,17 +57,33 @@ public class ChatSearchBar extends JPanel {
         JLabel lblIcon = new JLabel(ChatIcons.createSearchIcon(14, UserUITheme.COLOR_PRIMARY));
         leftBox.add(lblIcon, BorderLayout.WEST);
 
-        txtKeyword = UserUITheme.createTextField("Nhập từ khóa tìm trong đoạn chat này...");
+        txtKeyword = UserUITheme.createTextField(PLACEHOLDER);
         txtKeyword.setPreferredSize(new Dimension(280, 34));
         txtKeyword.addKeyListener(new KeyAdapter() {
             @Override
             public void keyPressed(KeyEvent e) {
                 if (e.getKeyCode() == KeyEvent.VK_ENTER) {
-                    triggerSearch();
+                    String currentKw = getKeyword();
+                    if (!currentKw.isEmpty() && currentKw.equals(lastSearchedKeyword) && lastTotalMatches > 1) {
+                        if (listener != null) {
+                            if (e.isShiftDown()) {
+                                listener.onNavigatePrev();
+                            } else {
+                                listener.onNavigateNext();
+                            }
+                        }
+                    } else {
+                        triggerSearch();
+                    }
                 } else if (e.getKeyCode() == KeyEvent.VK_ESCAPE) {
                     if (listener != null) listener.onCloseSearch();
                 }
             }
+        });
+        txtKeyword.getDocument().addDocumentListener(new DocumentListener() {
+            @Override public void insertUpdate(DocumentEvent e) { onKeywordTyped(); }
+            @Override public void removeUpdate(DocumentEvent e) { onKeywordTyped(); }
+            @Override public void changedUpdate(DocumentEvent e) { onKeywordTyped(); }
         });
         leftBox.add(txtKeyword, BorderLayout.CENTER);
 
@@ -117,10 +141,20 @@ public class ChatSearchBar extends JPanel {
         add(rightBox, BorderLayout.EAST);
     }
 
+    private void onKeywordTyped() {
+        if (suppressDocumentEvent || !isVisible()) {
+            return;
+        }
+        String raw = txtKeyword.getText();
+        if (PLACEHOLDER.equals(raw)) {
+            return;
+        }
+        triggerSearch();
+    }
+
     private void triggerSearch() {
-        String kw = txtKeyword.getText().trim();
-        String placeholder = "Nhập từ khóa tìm trong đoạn chat này...";
-        if (kw.equals(placeholder)) kw = "";
+        String kw = getKeyword();
+        lastSearchedKeyword = kw;
         if (listener != null) {
             listener.onSearch(kw);
         }
@@ -140,6 +174,7 @@ public class ChatSearchBar extends JPanel {
     }
 
     public void updateMatchStatus(int currentIndex, int totalMatches) {
+        this.lastTotalMatches = totalMatches;
         if (totalMatches <= 0) {
             lblMatchStatus.setText("Không tìm thấy");
             lblMatchStatus.setForeground(UserUITheme.COLOR_DANGER);
@@ -154,24 +189,44 @@ public class ChatSearchBar extends JPanel {
     }
 
     public void resetStatus() {
+        lastSearchedKeyword = "";
+        lastTotalMatches = 0;
         lblMatchStatus.setText("");
         btnPrev.setEnabled(false);
         btnNext.setEnabled(false);
     }
 
+    public void clearKeyword() {
+        suppressDocumentEvent = true;
+        try {
+            txtKeyword.setText(PLACEHOLDER);
+            txtKeyword.setForeground(UserUITheme.COLOR_TEXT_MUTED);
+        } finally {
+            suppressDocumentEvent = false;
+        }
+        resetStatus();
+    }
+
     public void focusAndSelect() {
-        txtKeyword.requestFocus();
-        txtKeyword.selectAll();
+        txtKeyword.requestFocusInWindow();
+        if (!PLACEHOLDER.equals(txtKeyword.getText())) {
+            txtKeyword.selectAll();
+        }
     }
 
     public String getKeyword() {
         String text = txtKeyword.getText().trim();
-        if (text.equals("Nhập từ khóa tìm trong đoạn chat này...")) return "";
+        if (text.equals(PLACEHOLDER)) return "";
         return text;
     }
 
     public void setKeyword(String text) {
-        txtKeyword.setText(text);
-        txtKeyword.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
+        suppressDocumentEvent = true;
+        try {
+            txtKeyword.setText(text);
+            txtKeyword.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
+        } finally {
+            suppressDocumentEvent = false;
+        }
     }
 }

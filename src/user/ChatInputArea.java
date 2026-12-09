@@ -260,4 +260,12 @@ public class ChatInputArea extends JPanel {
     public void requestFocusInInput() {
         txtInput.requestFocus();
     }
+
+    public void setInputEnabled(boolean enabled) {
+        txtInput.setEnabled(enabled);
+        btnSend.setEnabled(enabled);
+        btnAttach.setEnabled(enabled);
+        btnImage.setEnabled(enabled);
+        btnEmoji.setEnabled(enabled);
+    }
 }
