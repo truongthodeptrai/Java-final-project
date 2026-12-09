@@ -1,20 +1,29 @@
 package user;
 
+import common.CryptoUtil;
 import user.dao.MessageDAO;
 import user.service.ChatClient;
 import user.service.UserSession;
 
+import javax.crypto.SecretKey;
 import javax.swing.*;
 import javax.swing.border.EmptyBorder;
 import java.awt.*;
 import java.awt.event.ActionEvent;
 import java.awt.event.KeyEvent;
+import java.security.PrivateKey;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Base64;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -35,6 +44,8 @@ public class ChatAreaPanel extends JPanel {
         void onSpamReported(ChatDataModels.Conversation conversation);
         default void onConversationUpdated(ChatDataModels.Conversation conversation) {}
     }
+
+    private static final int LLM_CONTEXT_MESSAGE_LIMIT = 10;
 
     private final ChatAreaListener listener;
     private final MessageDAO messageDAO = new MessageDAO();
@@ -781,14 +792,197 @@ public class ChatAreaPanel extends JPanel {
     }
 
     /**
-     * Mở Dialog Trợ lý AI (LLM Assist - Mục 11h)
+     * Mở Dialog Trợ lý AI (LLM Assist - Mục U11h) kèm 5–10 tin nhắn gần nhất của cuộc chat hiện tại
+     * (đã giải mã nếu là nhóm E2EE) và nội dung nháp trong {@link ChatInputArea}.
      */
     private void openLlmAssistDialog(String currentDraft) {
         Window parentWindow = SwingUtilities.getWindowAncestor(this);
-        LlmAssistDialog dialog = new LlmAssistDialog(parentWindow, currentDraft, text -> {
-            inputArea.setInputText(text);
-        });
+        String draft = (currentDraft != null) ? currentDraft : inputArea.getInputText();
+
+        ChatDataModels.Conversation conv = currentConversation;
+        String conversationTitle = (conv != null && conv.getTitle() != null) ? conv.getTitle() : null;
+        boolean isEncryptedGroup = conv != null && conv.isGroup() && conv.isEncrypted();
+        long groupId = (conv != null && conv.isGroup()) ? conv.getGroupId() : -1L;
+        long currentUserId = UserSession.getInstance().getCurrentUserId();
+        PrivateKey privateKey = UserSession.getInstance().getPrivateKey();
+
+        // Sao chép snapshot tin nhắn gần nhất ngay trên EDT để tránh sửa đổi đồng thời khi chạy SwingWorker
+        List<ChatDataModels.ChatMessage> recentSnapshot = snapshotRecentMessages(conv, LLM_CONTEXT_MESSAGE_LIMIT * 2);
+
+        LlmAssistDialog dialog = new LlmAssistDialog(
+                parentWindow,
+                conversationTitle,
+                Collections.emptyList(),
+                () -> buildRecentMessagesContextForLlm(groupId, isEncryptedGroup, currentUserId, privateKey, recentSnapshot),
+                draft,
+                text -> inputArea.setInputText(text)
+        );
         dialog.setVisible(true);
+    }
+
+    private static List<ChatDataModels.ChatMessage> snapshotRecentMessages(
+            ChatDataModels.Conversation conv, int maxCount) {
+        if (conv == null || conv.getMessages() == null || conv.getMessages().isEmpty() || maxCount <= 0) {
+            return Collections.emptyList();
+        }
+        List<ChatDataModels.ChatMessage> all = conv.getMessages();
+        int start = Math.max(0, all.size() - maxCount);
+        return new ArrayList<>(all.subList(start, all.size()));
+    }
+
+    /**
+     * Chuẩn bị danh sách tối đa 10 tin nhắn gần nhất dạng văn bản rõ để gửi cho {@link common.LlmService}.
+     * Chạy trên luồng nền {@link SwingWorker} — nếu là tin nhắn nhóm E2EE còn ở dạng ciphertext Base64,
+     * tự động lấy khóa nhóm từ {@code group_keys} và giải mã bằng {@link CryptoUtil}.
+     */
+    List<String> buildRecentMessagesContextForLlm(long groupId,
+                                                  boolean isEncryptedGroup,
+                                                  long currentUserId,
+                                                  PrivateKey privateKey,
+                                                  List<ChatDataModels.ChatMessage> recentSnapshot) {
+        if (recentSnapshot == null || recentSnapshot.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        Map<Integer, SecretKey> groupKeyCache = new HashMap<>();
+        Set<Integer> unavailableKeyVersions = new HashSet<>();
+        List<String> context = new ArrayList<>();
+
+        for (ChatDataModels.ChatMessage msg : recentSnapshot) {
+            if (msg == null) {
+                continue;
+            }
+            String plaintext = resolvePlaintextForLlm(
+                    msg, groupId, isEncryptedGroup, currentUserId, privateKey,
+                    groupKeyCache, unavailableKeyVersions);
+            if (plaintext == null || plaintext.isBlank()) {
+                continue;
+            }
+
+            String speaker;
+            if (msg.isSelf()) {
+                speaker = "Tôi";
+            } else if (msg.getSenderName() != null && !msg.getSenderName().isBlank()) {
+                speaker = msg.getSenderName().trim();
+            } else {
+                speaker = "Đối phương";
+            }
+            context.add(speaker + ": " + plaintext);
+        }
+
+        if (context.size() <= LLM_CONTEXT_MESSAGE_LIMIT) {
+            return context;
+        }
+        return new ArrayList<>(context.subList(context.size() - LLM_CONTEXT_MESSAGE_LIMIT, context.size()));
+    }
+
+    private String resolvePlaintextForLlm(ChatDataModels.ChatMessage msg,
+                                          long conversationGroupId,
+                                          boolean isEncryptedGroup,
+                                          long currentUserId,
+                                          PrivateKey privateKey,
+                                          Map<Integer, SecretKey> groupKeyCache,
+                                          Set<Integer> unavailableKeyVersions) {
+        String rawContent = msg.getContent();
+        if (rawContent == null) {
+            return null;
+        }
+        String trimmed = rawContent.trim();
+        if (trimmed.isEmpty() || isUnreadablePlaceholder(trimmed)) {
+            return null;
+        }
+
+        boolean encryptedMessage = msg.isEncrypted();
+        if (!encryptedMessage && !isEncryptedGroup) {
+            return trimmed;
+        }
+
+        // Nếu tin nhắn đã được giải mã sẵn sang văn bản rõ trong bộ nhớ -> dùng trực tiếp
+        if (!encryptedMessage || !isLikelyBase64Ciphertext(trimmed)) {
+            return trimmed;
+        }
+
+        // Nếu vẫn đang là bản mã Base64 AES-GCM -> giải mã bằng khóa nhóm E2EE trước khi gửi LLM
+        long effectiveGroupId = msg.getGroupId() > 0 ? msg.getGroupId() : conversationGroupId;
+        String iv = msg.getIv();
+        Integer keyVersion = msg.getKeyVersion();
+        if (effectiveGroupId <= 0 || currentUserId <= 0 || privateKey == null
+                || iv == null || iv.isBlank() || keyVersion == null || keyVersion < 1) {
+            return null;
+        }
+
+        SecretKey groupKey = loadOrUnwrapGroupKey(
+                effectiveGroupId, currentUserId, keyVersion, privateKey,
+                groupKeyCache, unavailableKeyVersions);
+        if (groupKey == null) {
+            return null;
+        }
+
+        try {
+            String decrypted = CryptoUtil.decryptMessage(trimmed, iv, groupKey);
+            return (decrypted != null && !decrypted.isBlank()) ? decrypted.trim() : null;
+        } catch (Exception ignored) {
+            // Không gửi bản mã không giải mã được lên LLM
+            return null;
+        }
+    }
+
+    private SecretKey loadOrUnwrapGroupKey(long groupId,
+                                           long currentUserId,
+                                           int keyVersion,
+                                           PrivateKey privateKey,
+                                           Map<Integer, SecretKey> groupKeyCache,
+                                           Set<Integer> unavailableKeyVersions) {
+        if (groupKeyCache.containsKey(keyVersion)) {
+            return groupKeyCache.get(keyVersion);
+        }
+        if (unavailableKeyVersions.contains(keyVersion)) {
+            return null;
+        }
+        try {
+            String wrappedKey = messageDAO.getEncryptedGroupKey(groupId, currentUserId, keyVersion);
+            if (wrappedKey == null || wrappedKey.isBlank()) {
+                unavailableKeyVersions.add(keyVersion);
+                return null;
+            }
+            SecretKey unwrapped = CryptoUtil.unwrapGroupKey(wrappedKey, privateKey);
+            groupKeyCache.put(keyVersion, unwrapped);
+            return unwrapped;
+        } catch (Exception ignored) {
+            unavailableKeyVersions.add(keyVersion);
+            return null;
+        }
+    }
+
+    private static boolean isUnreadablePlaceholder(String text) {
+        return "[Tin nhắn được mã hóa]".equals(text)
+                || text.startsWith("[Không thể giải mã");
+    }
+
+    private static boolean isLikelyBase64Ciphertext(String text) {
+        if (text == null) {
+            return false;
+        }
+        String trimmed = text.trim();
+        if (trimmed.length() < 24 || (trimmed.length() % 4) != 0) {
+            return false;
+        }
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            boolean valid = (c >= 'A' && c <= 'Z')
+                    || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9')
+                    || c == '+' || c == '/' || c == '=';
+            if (!valid) {
+                return false;
+            }
+        }
+        try {
+            byte[] decoded = Base64.getDecoder().decode(trimmed);
+            return decoded.length >= 16;
+        } catch (IllegalArgumentException ex) {
+            return false;
+        }
     }
 
     /**

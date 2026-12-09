@@ -587,6 +587,32 @@ public class MessageDAO {
         }
     }
 
+    /**
+     * Lấy khóa nhóm AES-256 đã bọc bằng RSA Public Key của {@code userId} theo {@code keyVersion}
+     * từ bảng {@code group_keys} (phục vụ giải mã tin nhắn nhóm E2EE khi cần).
+     *
+     * @param groupId    ID nhóm chat.
+     * @param userId     ID thành viên hiện tại.
+     * @param keyVersion phiên bản khóa của tin nhắn ({@code >= 1}).
+     * @return chuỗi Base64 {@code encrypted_group_key}, hoặc {@code null} nếu không tìm thấy.
+     */
+    public String getEncryptedGroupKey(long groupId, long userId, int keyVersion) throws SQLException {
+        if (groupId <= 0 || userId <= 0 || keyVersion < 1) {
+            return null;
+        }
+        String sql = "SELECT encrypted_group_key FROM group_keys "
+                + "WHERE group_id = ? AND user_id = ? AND key_version = ? LIMIT 1";
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setLong(1, groupId);
+            ps.setLong(2, userId);
+            ps.setInt(3, keyVersion);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getString("encrypted_group_key") : null;
+            }
+        }
+    }
+
     // =========================================================================
     // 4. Xóa tin nhắn per-user (U11d: conversation_clears, U11e: message_deletions)
     // =========================================================================
