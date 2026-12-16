@@ -1,57 +1,71 @@
 package admin;
 
+import common.DBConnection;
+
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 
 public class FriendStatisticsPanel extends JPanel {
 
     private final Color BACKGROUND_COLOR =
-        new Color(245, 247, 250);
+            new Color(245, 247, 250);
 
     private final Color TEXT_COLOR =
-        new Color(30, 45, 65);
+            new Color(30, 45, 65);
+
+    private JTextField searchField;
+    private JTextField friendCountField;
+
+    private JComboBox<String> conditionFilter;
+    private JComboBox<String> sortFilter;
+
+    private JTable table;
+    private DefaultTableModel model;
 
     public FriendStatisticsPanel() {
 
         setLayout(new BorderLayout(0, 25));
-
         setBackground(BACKGROUND_COLOR);
 
         setBorder(
-            BorderFactory.createEmptyBorder(30, 35, 30, 35)
+                BorderFactory.createEmptyBorder(30, 35, 30, 35)
         );
 
-        // Tiêu đề trang
         add(createHeading(), BorderLayout.NORTH);
 
-        // Nội dung chính
         JPanel mainContent = new JPanel(
-            new BorderLayout(0, 20)
+                new BorderLayout(0, 20)
         );
 
         mainContent.setBackground(BACKGROUND_COLOR);
 
         mainContent.add(
-            createToolbar(),
-            BorderLayout.NORTH
+                createToolbar(),
+                BorderLayout.NORTH
         );
 
         mainContent.add(
-            createFriendTable(),
-            BorderLayout.CENTER
+                createFriendTable(),
+                BorderLayout.CENTER
         );
 
         add(mainContent, BorderLayout.CENTER);
+
+        loadFriendStatistics();
     }
 
-    // Tạo phần tiêu đề trang
+    // Tiêu đề trang
     private JPanel createHeading() {
 
         JPanel panel = new JPanel();
 
         panel.setLayout(
-            new BoxLayout(panel, BoxLayout.Y_AXIS)
+                new BoxLayout(panel, BoxLayout.Y_AXIS)
         );
 
         panel.setBackground(BACKGROUND_COLOR);
@@ -59,112 +73,121 @@ public class FriendStatisticsPanel extends JPanel {
         JLabel title = new JLabel("Thống kê bạn bè");
 
         title.setFont(
-            new Font("Arial", Font.BOLD, 28)
+                new Font("Arial", Font.BOLD, 28)
         );
 
         title.setForeground(TEXT_COLOR);
 
         JLabel description = new JLabel(
-            "Xem người dùng và thống kê quan hệ bạn bè"
+                "Xem người dùng và thống kê quan hệ bạn bè"
         );
 
         description.setFont(
-            new Font("Arial", Font.PLAIN, 14)
+                new Font("Arial", Font.PLAIN, 14)
         );
 
         description.setForeground(Color.GRAY);
 
         panel.add(title);
-
         panel.add(Box.createVerticalStrut(8));
-
         panel.add(description);
 
         return panel;
     }
 
-    // Tạo thanh công cụ tìm kiếm, lọc và sắp xếp
+    // Thanh tìm kiếm, lọc và sắp xếp
     private JPanel createToolbar() {
 
         JPanel panel = new JPanel(
-            new FlowLayout(FlowLayout.LEFT, 12, 10)
+                new FlowLayout(FlowLayout.LEFT, 12, 10)
         );
 
         panel.setBackground(Color.WHITE);
 
         panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
-                BorderFactory.createEmptyBorder(5, 10, 5, 10)
-            )
+                BorderFactory.createCompoundBorder(
+                        BorderFactory.createLineBorder(
+                                new Color(225, 230, 238)
+                        ),
+                        BorderFactory.createEmptyBorder(
+                                5, 10, 5, 10
+                        )
+                )
         );
 
-        // Ô tìm kiếm
-        JTextField searchField = new JTextField(18);
+        // Tìm kiếm
+        searchField = new JTextField(15);
 
         searchField.setFont(
-            new Font("Arial", Font.PLAIN, 13)
-        );
-
-        // Văn bản gợi ý trong ô nhập liệu
-        searchField.setText("Tìm kiếm...");
-        searchField.setForeground(Color.GRAY);
-
-        searchField.addFocusListener(new java.awt.event.FocusAdapter() {
-
-        @Override
-        public void focusGained(java.awt.event.FocusEvent e) {
-
-            if (searchField.getText().equals("Tìm kiếm...")) {
-               searchField.setText("");
-               searchField.setForeground(Color.BLACK);
-            }
-        }
-
-        @Override
-        public void focusLost(java.awt.event.FocusEvent e) {
-
-            if (searchField.getText().isEmpty()) {
-                searchField.setText("Tìm kiếm...");
-                searchField.setForeground(Color.GRAY);
-            }
-        }
-    });
-        searchField.setFont(
-            new Font("Arial", Font.PLAIN, 13)
+                new Font("Arial", Font.PLAIN, 13)
         );
 
         searchField.setToolTipText(
-            "Tìm theo tên đăng nhập hoặc họ tên"
+                "Tìm theo tên đăng nhập hoặc họ tên"
         );
 
-        // Điều kiện so sánh
+        // Điều kiện lọc số lượng bạn bè
         String[] conditions = {
-            "=", "<", ">"
+                "=", "<", ">"
         };
 
-        JComboBox<String> conditionFilter =
-            new JComboBox<>(conditions);
+        conditionFilter = new JComboBox<>(conditions);
 
-        // Ô nhập số lượng bạn bè
-        JTextField friendCountField = new JTextField(6);
+        // Nhập số lượng bạn bè
+        friendCountField = new JTextField(5);
 
         friendCountField.setToolTipText(
-            "Enter number of direct friends"
+                "Nhập số lượng bạn bè trực tiếp"
         );
 
-        // Tùy chọn sắp xếp
+        // Sắp xếp
         String[] sortOptions = {
-            "Tên",
-            "Ngày tạo"
+                "Tên",
+                "Ngày tạo"
         };
 
-        JComboBox<String> sortFilter =
-            new JComboBox<>(sortOptions);
+        sortFilter = new JComboBox<>(sortOptions);
 
-        // Thêm các thành phần vào thanh công cụ
+        // Nút lọc
+        JButton filterButton = new JButton("Lọc");
+
+        filterButton.addActionListener(
+                e -> loadFriendStatistics()
+        );
+
+        // Nút làm mới
+        JButton refreshButton = new JButton("Làm mới");
+
+        refreshButton.addActionListener(e -> {
+
+            searchField.setText("");
+            friendCountField.setText("");
+
+            conditionFilter.setSelectedIndex(0);
+            sortFilter.setSelectedIndex(0);
+
+            loadFriendStatistics();
+        });
+
+        // Enter trong ô tìm kiếm
+        searchField.addActionListener(
+                e -> loadFriendStatistics()
+        );
+
+        // Enter trong ô số lượng
+        friendCountField.addActionListener(
+                e -> loadFriendStatistics()
+        );
+
+        // Đổi điều kiện hoặc cách sắp xếp
+        conditionFilter.addActionListener(
+                e -> loadFriendStatistics()
+        );
+
+        sortFilter.addActionListener(
+                e -> loadFriendStatistics()
+        );
+
         panel.add(searchField);
 
         panel.add(new JLabel("Bạn bè trực tiếp:"));
@@ -177,90 +200,81 @@ public class FriendStatisticsPanel extends JPanel {
 
         panel.add(sortFilter);
 
+        panel.add(filterButton);
+
+        panel.add(refreshButton);
+
         return panel;
     }
 
-    // Tạo bảng thống kê bạn bè
+    // Bảng thống kê
     private JPanel createFriendTable() {
 
         JPanel panel = new JPanel(
-            new BorderLayout(0, 15)
+                new BorderLayout(0, 15)
         );
 
         panel.setBackground(Color.WHITE);
 
         panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
-                BorderFactory.createEmptyBorder(
-                    20, 20, 20, 20
+                BorderFactory.createCompoundBorder(
+                        BorderFactory.createLineBorder(
+                                new Color(225, 230, 238)
+                        ),
+                        BorderFactory.createEmptyBorder(
+                                20, 20, 20, 20
+                        )
                 )
-            )
         );
 
         JLabel title = new JLabel(
-            "Thống kê quan hệ bạn bè"
+                "Thống kê quan hệ bạn bè"
         );
 
         title.setFont(
-            new Font("Arial", Font.BOLD, 18)
+                new Font("Arial", Font.BOLD, 18)
         );
 
         title.setForeground(TEXT_COLOR);
 
         panel.add(title, BorderLayout.NORTH);
 
-        // Các cột của bảng
         String[] columns = {
-            "Tên đăng nhập",
-            "Họ và tên",
-            "Bạn bè trực tiếp",
-            "Bạn của bạn bè"
+                "Tên đăng nhập",
+                "Họ và tên",
+                "Bạn bè trực tiếp",
+                "Bạn của bạn bè"
         };
 
-        // Dữ liệu mẫu
-        Object[][] data = {
-            {"john123", "John Smith", 25, 120},
-            {"mary456", "Mary Johnson", 18, 95},
-            {"alex789", "Alex Brown", 32, 156},
-            {"david101", "David Wilson", 12, 68},
-            {"sarah202", "Sarah Davis", 40, 210},
-            {"peter303", "Peter Wilson", 15, 82},
-            {"lisa404", "Lisa Taylor", 28, 135}
-        };
-
-        DefaultTableModel model = new DefaultTableModel(
-            data, columns
+        model = new DefaultTableModel(
+                columns, 0
         ) {
-
             @Override
             public boolean isCellEditable(
-                int row, int column
+                    int row, int column
             ) {
                 return false;
             }
         };
 
-        JTable table = new JTable(model);
+        table = new JTable(model);
 
         table.setRowHeight(40);
 
         table.setFont(
-            new Font("Arial", Font.PLAIN, 13)
+                new Font("Arial", Font.PLAIN, 13)
         );
 
         table.getTableHeader().setFont(
-            new Font("Arial", Font.BOLD, 13)
+                new Font("Arial", Font.BOLD, 13)
         );
 
         table.getTableHeader().setBackground(
-            new Color(240, 243, 248)
+                new Color(240, 243, 248)
         );
 
         table.setSelectionBackground(
-            new Color(225, 235, 250)
+                new Color(225, 235, 250)
         );
 
         table.setShowVerticalLines(false);
@@ -270,11 +284,123 @@ public class FriendStatisticsPanel extends JPanel {
         JScrollPane scrollPane = new JScrollPane(table);
 
         scrollPane.setBorder(
-            BorderFactory.createEmptyBorder()
+                BorderFactory.createEmptyBorder()
         );
 
         panel.add(scrollPane, BorderLayout.CENTER);
 
         return panel;
+    }
+
+    // Tải dữ liệu từ PostgreSQL
+    private void loadFriendStatistics() {
+
+        String keyword = searchField.getText().trim();
+
+        String countText = friendCountField.getText().trim();
+
+        String condition =
+                (String) conditionFilter.getSelectedItem();
+
+        String sortOption =
+                (String) sortFilter.getSelectedItem();
+
+        // Kiểm tra số lượng bạn bè
+        Integer friendCount = null;
+
+        if (!countText.isEmpty()) {
+
+            try {
+
+                friendCount = Integer.parseInt(countText);
+
+                if (friendCount < 0) {
+                    throw new NumberFormatException();
+                }
+
+            } catch (NumberFormatException e) {
+
+                JOptionPane.showMessageDialog(
+                        this,
+                        "Vui lòng nhập số nguyên không âm.",
+                        "Giá trị không hợp lệ",
+                        JOptionPane.WARNING_MESSAGE
+                );
+
+                return;
+            }
+        }
+
+        // Chọn cách sắp xếp
+        String orderBy;
+
+        if ("Tên".equals(sortOption)) {
+            orderBy =
+                    "LOWER(full_name) ASC, username ASC";
+        } else {
+            orderBy =
+                    "created_at DESC, user_id DESC";
+        }
+
+        StringBuilder sql = new StringBuilder(
+                "SELECT username, full_name, " +
+                "direct_friend_count, extended_friend_count " +
+                "FROM v_user_friend_counts " +
+                "WHERE (username ILIKE ? OR full_name ILIKE ?) "
+        );
+
+        // Thêm điều kiện lọc số lượng bạn trực tiếp
+        if (friendCount != null) {
+
+            sql.append(
+                    "AND direct_friend_count "
+                            + condition + " ? "
+            );
+        }
+
+        sql.append("ORDER BY ").append(orderBy);
+
+        model.setRowCount(0);
+
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps =
+                     conn.prepareStatement(sql.toString())) {
+
+            String searchPattern = "%" + keyword + "%";
+
+            ps.setString(1, searchPattern);
+            ps.setString(2, searchPattern);
+
+            if (friendCount != null) {
+                ps.setInt(3, friendCount);
+            }
+
+            try (ResultSet rs = ps.executeQuery()) {
+
+                while (rs.next()) {
+
+                    model.addRow(
+                            new Object[]{
+                                    rs.getString("username"),
+                                    rs.getString("full_name"),
+                                    rs.getLong("direct_friend_count"),
+                                    rs.getLong("extended_friend_count")
+                            }
+                    );
+                }
+            }
+
+        } catch (SQLException e) {
+
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Không thể tải thống kê bạn bè:\n"
+                            + e.getMessage(),
+                    "Lỗi cơ sở dữ liệu",
+                    JOptionPane.ERROR_MESSAGE
+            );
+
+            e.printStackTrace();
+        }
     }
 }
