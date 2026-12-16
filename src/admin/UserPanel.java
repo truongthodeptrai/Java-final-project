@@ -1,298 +1,758 @@
 package admin;
 
+import admin.dao.UserDAO;
+import admin.dao.UserDAO.SortBy;
+import admin.dao.UserDAO.User;
+
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.sql.SQLException;
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.List;
 
 public class UserPanel extends JPanel {
 
-    private final Color BACKGROUND_COLOR =
-        new Color(245, 247, 250);
+    private final Color BACKGROUND_COLOR = new Color(245, 247, 250);
+    private final Color TEXT_COLOR = new Color(30, 45, 65);
+    private final Color BLUE_COLOR = new Color(45, 105, 190);
 
-    private final Color TEXT_COLOR =
-        new Color(30, 45, 65);
+    private final UserDAO userDAO = new UserDAO();
 
-    private final Color BLUE_COLOR =
-        new Color(45, 105, 190);
+    private JTextField searchField;
+    private JComboBox<String> statusFilter;
+    private DefaultTableModel tableModel;
+    private JTable userTable;
+
+    private static final DateTimeFormatter DATE_FORMAT =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy");
 
     public UserPanel() {
-
         setLayout(new BorderLayout(0, 25));
         setBackground(BACKGROUND_COLOR);
+        setBorder(BorderFactory.createEmptyBorder(30, 35, 30, 35));
 
-        setBorder(
-            BorderFactory.createEmptyBorder(30, 35, 30, 35)
-        );
-
-        // Tiêu đề trang
         add(createHeading(), BorderLayout.NORTH);
 
-        // Nội dung chính
-        JPanel mainContent = new JPanel(
-            new BorderLayout(0, 20)
-        );
-
+        JPanel mainContent = new JPanel(new BorderLayout(0, 20));
         mainContent.setBackground(BACKGROUND_COLOR);
-
-        mainContent.add(
-            createToolbar(),
-            BorderLayout.NORTH
-        );
-
-        mainContent.add(
-            createUserTable(),
-            BorderLayout.CENTER
-        );
+        mainContent.add(createToolbar(), BorderLayout.NORTH);
+        mainContent.add(createUserTable(), BorderLayout.CENTER);
 
         add(mainContent, BorderLayout.CENTER);
+
+        loadUsers();
     }
 
-    // Tạo phần tiêu đề trang
     private JPanel createHeading() {
-
         JPanel panel = new JPanel();
-
-        panel.setLayout(
-            new BoxLayout(panel, BoxLayout.Y_AXIS)
-        );
-
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setBackground(BACKGROUND_COLOR);
 
         JLabel title = new JLabel("Quản lý người dùng");
-
-        title.setFont(
-            new Font("Arial", Font.BOLD, 28)
-        );
-
+        title.setFont(new Font("Arial", Font.BOLD, 28));
         title.setForeground(TEXT_COLOR);
 
         JLabel description = new JLabel(
-            "Quản lý tài khoản và thông tin cá nhân của người dùng"
+                "Quản lý tài khoản và thông tin cá nhân của người dùng"
         );
-
-        description.setFont(
-            new Font("Arial", Font.PLAIN, 14)
-        );
-
+        description.setFont(new Font("Arial", Font.PLAIN, 14));
         description.setForeground(Color.GRAY);
 
         panel.add(title);
-
         panel.add(Box.createVerticalStrut(8));
-
         panel.add(description);
 
         return panel;
     }
 
-    // Tạo thanh công cụ tìm kiếm và lọc
     private JPanel createToolbar() {
-
-        JPanel panel = new JPanel(
-            new FlowLayout(FlowLayout.LEFT, 12, 10)
-        );
-
+        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 10));
         panel.setBackground(Color.WHITE);
-
-        panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(225, 230, 238)),
                 BorderFactory.createEmptyBorder(5, 10, 5, 10)
-            )
-        );
+        ));
 
-        // Ô tìm kiếm
-        // Ô tìm kiếm
-        JTextField searchField = new JTextField(22);
+        searchField = new JTextField(22);
+        searchField.setFont(new Font("Arial", Font.PLAIN, 14));
+        searchField.setToolTipText("Tìm theo tên đăng nhập hoặc họ tên");
 
-        searchField.setFont(
-            new Font("Arial", Font.PLAIN, 14)
-        );
+        statusFilter = new JComboBox<>(new String[]{
+                "Tất cả trạng thái",
+                "Đang hoạt động",
+                "Đã khóa"
+        });
+        statusFilter.setFont(new Font("Arial", Font.PLAIN, 13));
 
-        searchField.setToolTipText(
-            "Tìm theo tên đăng nhập hoặc họ tên"
-        );
+        JButton refreshButton = new JButton("Làm mới");
+        styleSecondaryButton(refreshButton);
+        refreshButton.addActionListener(e -> loadUsers());
 
-        // Văn bản gợi ý trong ô nhập liệu
-        searchField.setText("Tìm kiếm...");
-        searchField.setForeground(Color.GRAY);
-
-        searchField.addFocusListener(
-            new java.awt.event.FocusAdapter() {
-
-                @Override
-                public void focusGained(
-                    java.awt.event.FocusEvent e
-                ) {
-
-                    if (searchField.getText().equals("Tìm kiếm...")) {
-                        searchField.setText("");
-                        searchField.setForeground(Color.BLACK);
-                    }
-                }
-
-                @Override
-                public void focusLost(
-                    java.awt.event.FocusEvent e
-                ) {
-
-                if (searchField.getText().isEmpty()) {
-                    searchField.setText("Tìm kiếm...");
-                        searchField.setForeground(Color.GRAY);
-                    }
-                }
-            }
-        );
-
-        searchField.setFont(
-            new Font("Arial", Font.PLAIN, 14)
-        );
-
-        searchField.setToolTipText(
-            "Tìm theo tên đăng nhập hoặc họ tên"
-        );
-
-        // Bộ lọc trạng thái
-        String[] statuses = {
-            "Tất cả trạng thái",
-            "Đang hoạt động",
-            "Đã khóa"
-        };
-
-        JComboBox<String> statusFilter =
-            new JComboBox<>(statuses);
-
-        statusFilter.setFont(
-            new Font("Arial", Font.PLAIN, 13)
-        );
-
-        // Nút thêm người dùng
         JButton addButton = new JButton("+ Thêm người dùng");
-
-        addButton.setFont(
-            new Font("Arial", Font.BOLD, 13)
-        );
-
+        addButton.setFont(new Font("Arial", Font.BOLD, 13));
         addButton.setForeground(Color.WHITE);
-
         addButton.setBackground(BLUE_COLOR);
-
         addButton.setFocusPainted(false);
-
         addButton.setBorderPainted(false);
+        addButton.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+        addButton.addActionListener(e -> showAddUserDialog());
+
+        JButton editButton = new JButton("Chỉnh sửa");
+        styleSecondaryButton(editButton);
+        editButton.addActionListener(e -> showEditUserDialog());
+
+        JButton lockButton = new JButton("Khóa / Mở khóa");
+        styleSecondaryButton(lockButton);
+        lockButton.addActionListener(e -> toggleSelectedUserLock());
+
+        JButton deleteButton = new JButton("Xóa người dùng");
+        styleSecondaryButton(deleteButton);
+        deleteButton.setForeground(new Color(180, 45, 45));
+        deleteButton.addActionListener(e -> deleteSelectedUser());
+
+        JButton historyButton = new JButton("Lịch sử đăng nhập");
+        styleSecondaryButton(historyButton);
+        historyButton.addActionListener(e -> showSelectedUserLoginHistory());
+
+        JButton friendsButton = new JButton("Danh sách bạn bè");
+        styleSecondaryButton(friendsButton);
+        friendsButton.addActionListener(e -> showSelectedUserFriends());
+
+        searchField.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                loadUsers();
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                loadUsers();
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                loadUsers();
+            }
+        });
+
+        statusFilter.addActionListener(e -> loadUsers());
 
         panel.add(searchField);
-
         panel.add(statusFilter);
-
+        panel.add(refreshButton);
         panel.add(addButton);
+        panel.add(editButton);
+        panel.add(lockButton);
+        panel.add(deleteButton);
+        panel.add(historyButton);
+        panel.add(friendsButton);
 
         return panel;
     }
 
-    // Tạo bảng người dùng
+    private void styleSecondaryButton(JButton button) {
+        button.setFont(new Font("Arial", Font.BOLD, 13));
+        button.setForeground(TEXT_COLOR);
+        button.setBackground(new Color(235, 240, 247));
+        button.setFocusPainted(false);
+        button.setBorderPainted(false);
+        button.setCursor(Cursor.getPredefinedCursor(Cursor.HAND_CURSOR));
+    }
+
     private JPanel createUserTable() {
-
-        JPanel panel = new JPanel(
-            new BorderLayout(0, 15)
-        );
-
+        JPanel panel = new JPanel(new BorderLayout(0, 15));
         panel.setBackground(Color.WHITE);
-
-        panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
-                BorderFactory.createEmptyBorder(
-                    20, 20, 20, 20
-                )
-            )
-        );
+        panel.setBorder(BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(new Color(225, 230, 238)),
+                BorderFactory.createEmptyBorder(20, 20, 20, 20)
+        ));
 
         JLabel title = new JLabel("Tài khoản người dùng");
-
-        title.setFont(
-            new Font("Arial", Font.BOLD, 18)
-        );
-
+        title.setFont(new Font("Arial", Font.BOLD, 18));
         title.setForeground(TEXT_COLOR);
-
         panel.add(title, BorderLayout.NORTH);
 
-        // Các cột của bảng
         String[] columns = {
-            "Tên đăng nhập",
-            "Họ và tên",
-            "Email",
-            "Giới tính",
-            "Ngày sinh",
-            "Trạng thái"
+                "ID",
+                "Tên đăng nhập",
+                "Họ và tên",
+                "Địa chỉ",
+                "Email",
+                "Giới tính",
+                "Ngày sinh",
+                "Trạng thái"
         };
 
-        // Dữ liệu người dùng mẫu
-        Object[][] data = {
-            {"john123", "John Smith", "john@email.com",
-                "Nam", "12/05/2002", "Đang hoạt động"},
-
-            {"mary456", "Mary Johnson", "mary@email.com",
-                "Nữ", "23/08/2001", "Đang hoạt động"},
-
-            {"alex789", "Alex Brown", "alex@email.com",
-                "Nam", "15/03/2003", "Đã khóa"},
-
-            {"david101", "David Wilson", "david@email.com",
-                "Nam", "09/11/2002", "Đang hoạt động"},
-
-            {"sarah202", "Sarah Davis", "sarah@email.com",
-                "Nữ", "30/01/2004", "Đang hoạt động"}
-        };
-
-        DefaultTableModel model = new DefaultTableModel(
-            data, columns
-        ) {
+        tableModel = new DefaultTableModel(columns, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
 
             @Override
-            public boolean isCellEditable(
-                int row, int column
-            ) {
-                return false;
+            public Class<?> getColumnClass(int columnIndex) {
+                return columnIndex == 0 ? Long.class : String.class;
             }
         };
 
-        JTable table = new JTable(model);
-        table.setFillsViewportHeight(true);
+        userTable = new JTable(tableModel);
+        userTable.setFillsViewportHeight(true);
+        userTable.setRowHeight(40);
+        userTable.setFont(new Font("Arial", Font.PLAIN, 13));
+        userTable.getTableHeader().setFont(new Font("Arial", Font.BOLD, 13));
+        userTable.getTableHeader().setBackground(new Color(240, 243, 248));
+        userTable.setSelectionBackground(new Color(225, 235, 250));
+        userTable.setShowVerticalLines(false);
+        userTable.setAutoCreateRowSorter(true);
 
-        table.setRowHeight(40);
-
-        table.setFont(
-            new Font("Arial", Font.PLAIN, 13)
-        );
-
-        table.getTableHeader().setFont(
-            new Font("Arial", Font.BOLD, 13)
-        );
-
-        table.getTableHeader().setBackground(
-            new Color(240, 243, 248)
-        );
-
-        table.setSelectionBackground(
-            new Color(225, 235, 250)
-        );
-
-        table.setShowVerticalLines(false);
-
-        JScrollPane scrollPane = new JScrollPane(table);
-
-        scrollPane.setBorder(
-            BorderFactory.createEmptyBorder()
-        );
+        JScrollPane scrollPane = new JScrollPane(userTable);
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
 
         panel.add(scrollPane, BorderLayout.CENTER);
-
         return panel;
+    }
+
+    /**
+     * Hiển thị form và tạo tài khoản mới trong PostgreSQL.
+     */
+    private void showAddUserDialog() {
+        JTextField usernameField = new JTextField(20);
+        JPasswordField passwordField = new JPasswordField(20);
+        JTextField fullNameField = new JTextField(20);
+        JTextField addressField = new JTextField(20);
+        JTextField emailField = new JTextField(20);
+        JComboBox<String> genderField = new JComboBox<>(new String[]{
+                "Chưa chọn", "Nam", "Nữ", "Khác"
+        });
+        JTextField dateOfBirthField = new JTextField(20);
+        dateOfBirthField.setToolTipText("Định dạng dd/MM/yyyy, có thể để trống");
+
+        JPanel form = new JPanel(new GridBagLayout());
+        form.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(6, 6, 6, 6);
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+
+        addFormRow(form, gbc, 0, "Tên đăng nhập *", usernameField);
+        addFormRow(form, gbc, 1, "Mật khẩu *", passwordField);
+        addFormRow(form, gbc, 2, "Họ và tên *", fullNameField);
+        addFormRow(form, gbc, 3, "Địa chỉ", addressField);
+        addFormRow(form, gbc, 4, "Email *", emailField);
+        addFormRow(form, gbc, 5, "Giới tính", genderField);
+        addFormRow(form, gbc, 6, "Ngày sinh", dateOfBirthField);
+
+        int result = JOptionPane.showConfirmDialog(
+                this,
+                form,
+                "Thêm người dùng mới",
+                JOptionPane.OK_CANCEL_OPTION,
+                JOptionPane.PLAIN_MESSAGE
+        );
+
+        if (result != JOptionPane.OK_OPTION) {
+            return;
+        }
+
+        String username = usernameField.getText().trim();
+        String password = new String(passwordField.getPassword());
+        String fullName = fullNameField.getText().trim();
+        String address = addressField.getText().trim();
+        String email = emailField.getText().trim();
+
+        if (username.isEmpty() || password.isEmpty()
+                || fullName.isEmpty() || email.isEmpty()) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Vui lòng nhập đầy đủ các trường bắt buộc (*).",
+                    "Thiếu thông tin",
+                    JOptionPane.WARNING_MESSAGE
+            );
+            return;
+        }
+
+        LocalDate dateOfBirth = null;
+        String dateText = dateOfBirthField.getText().trim();
+        if (!dateText.isEmpty()) {
+            try {
+                dateOfBirth = LocalDate.parse(dateText, DATE_FORMAT);
+            } catch (DateTimeParseException ex) {
+                JOptionPane.showMessageDialog(
+                        this,
+                        "Ngày sinh không hợp lệ. Vui lòng nhập theo định dạng dd/MM/yyyy.",
+                        "Ngày sinh không hợp lệ",
+                        JOptionPane.WARNING_MESSAGE
+                );
+                return;
+            }
+        }
+
+        String gender;
+        switch (genderField.getSelectedIndex()) {
+            case 1:
+                gender = "male";
+                break;
+            case 2:
+                gender = "female";
+                break;
+            case 3:
+                gender = "other";
+                break;
+            default:
+                gender = null;
+        }
+
+        try {
+            userDAO.createUser(
+                    username,
+                    password,
+                    fullName,
+                    address,
+                    dateOfBirth,
+                    gender,
+                    email
+            );
+
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Đã thêm người dùng thành công!",
+                    "Thành công",
+                    JOptionPane.INFORMATION_MESSAGE
+            );
+
+            loadUsers();
+        } catch (SQLException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Không thể thêm người dùng.\n\nChi tiết: " + ex.getMessage(),
+                    "Lỗi thêm người dùng",
+                    JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
+
+    /**
+     * Chỉnh sửa thông tin cá nhân của tài khoản đang được chọn.
+     */
+    private void showEditUserDialog() {
+        int viewRow = userTable.getSelectedRow();
+        if (viewRow < 0) {
+            JOptionPane.showMessageDialog(this,
+                    "Vui lòng chọn một người dùng trong bảng trước.",
+                    "Chưa chọn người dùng", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        int modelRow = userTable.convertRowIndexToModel(viewRow);
+        long userId = ((Number) tableModel.getValueAt(modelRow, 0)).longValue();
+
+        try {
+            java.util.Optional<User> found = userDAO.findById(userId);
+            if (found.isEmpty()) {
+                JOptionPane.showMessageDialog(this,
+                        "Không tìm thấy người dùng. Danh sách sẽ được tải lại.",
+                        "Không tìm thấy", JOptionPane.WARNING_MESSAGE);
+                loadUsers();
+                return;
+            }
+
+            User user = found.get();
+            JTextField usernameField = new JTextField(user.getUsername(), 20);
+            usernameField.setEditable(false);
+            usernameField.setBackground(new Color(240, 243, 248));
+            JTextField fullNameField = new JTextField(user.getFullName(), 20);
+            JTextField addressField = new JTextField(nullToEmpty(user.getAddress()), 20);
+            JTextField emailField = new JTextField(user.getEmail(), 20);
+            JComboBox<String> genderField = new JComboBox<>(
+                    new String[]{"Chưa chọn", "Nam", "Nữ", "Khác"});
+            if ("male".equalsIgnoreCase(user.getGender())) genderField.setSelectedIndex(1);
+            else if ("female".equalsIgnoreCase(user.getGender())) genderField.setSelectedIndex(2);
+            else if ("other".equalsIgnoreCase(user.getGender())) genderField.setSelectedIndex(3);
+
+            JTextField dobField = new JTextField(
+                    user.getDateOfBirth() == null ? "" : user.getDateOfBirth().format(DATE_FORMAT), 20);
+            dobField.setToolTipText("Định dạng dd/MM/yyyy, có thể để trống");
+
+            JPanel form = new JPanel(new GridBagLayout());
+            form.setBorder(BorderFactory.createEmptyBorder(8, 8, 8, 8));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.insets = new Insets(6, 6, 6, 6);
+            gbc.anchor = GridBagConstraints.WEST;
+            gbc.fill = GridBagConstraints.HORIZONTAL;
+
+            addFormRow(form, gbc, 0, "Tên đăng nhập", usernameField);
+            addFormRow(form, gbc, 1, "Họ và tên *", fullNameField);
+            addFormRow(form, gbc, 2, "Địa chỉ", addressField);
+            addFormRow(form, gbc, 3, "Email *", emailField);
+            addFormRow(form, gbc, 4, "Giới tính", genderField);
+            addFormRow(form, gbc, 5, "Ngày sinh", dobField);
+
+            int choice = JOptionPane.showConfirmDialog(this, form,
+                    "Chỉnh sửa người dùng", JOptionPane.OK_CANCEL_OPTION,
+                    JOptionPane.PLAIN_MESSAGE);
+            if (choice != JOptionPane.OK_OPTION) return;
+
+            String fullName = fullNameField.getText().trim();
+            String address = addressField.getText().trim();
+            String email = emailField.getText().trim();
+            if (fullName.isEmpty() || email.isEmpty()) {
+                JOptionPane.showMessageDialog(this,
+                        "Họ và tên và email không được để trống.",
+                        "Thiếu thông tin", JOptionPane.WARNING_MESSAGE);
+                return;
+            }
+
+            LocalDate dob = null;
+            String dobText = dobField.getText().trim();
+            if (!dobText.isEmpty()) {
+                try {
+                    dob = LocalDate.parse(dobText, DATE_FORMAT);
+                } catch (DateTimeParseException ex) {
+                    JOptionPane.showMessageDialog(this,
+                            "Ngày sinh không hợp lệ. Dùng định dạng dd/MM/yyyy.",
+                            "Ngày sinh không hợp lệ", JOptionPane.WARNING_MESSAGE);
+                    return;
+                }
+            }
+
+            String gender = null;
+            if (genderField.getSelectedIndex() == 1) gender = "male";
+            else if (genderField.getSelectedIndex() == 2) gender = "female";
+            else if (genderField.getSelectedIndex() == 3) gender = "other";
+
+            boolean updated = userDAO.updateUser(
+                    userId, fullName, address, dob, gender, email);
+            JOptionPane.showMessageDialog(this,
+                    updated ? "Đã cập nhật thông tin người dùng thành công!"
+                            : "Không có tài khoản nào được cập nhật.",
+                    updated ? "Thành công" : "Không thể cập nhật",
+                    updated ? JOptionPane.INFORMATION_MESSAGE : JOptionPane.WARNING_MESSAGE);
+            loadUsers();
+
+        } catch (SQLException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(this,
+                    "Không thể chỉnh sửa người dùng.\n\nChi tiết: " + ex.getMessage(),
+                    "Lỗi cập nhật", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+
+    private Long getSelectedUserId() {
+        int viewRow = userTable.getSelectedRow();
+        if (viewRow < 0) {
+            JOptionPane.showMessageDialog(
+                    this, "Vui lòng chọn một người dùng trong bảng trước.",
+                    "Chưa chọn người dùng", JOptionPane.WARNING_MESSAGE
+            );
+            return null;
+        }
+        int modelRow = userTable.convertRowIndexToModel(viewRow);
+        return ((Number) tableModel.getValueAt(modelRow, 0)).longValue();
+    }
+
+    private void showSelectedUserLoginHistory() {
+        Long userId = getSelectedUserId();
+        if (userId == null) return;
+
+        try {
+            List<UserDAO.LoginHistory> records = userDAO.findLoginHistory(userId);
+            String[] columns = {"Thời gian", "Kết quả", "Lý do thất bại", "Địa chỉ IP", "Thiết bị / Trình duyệt"};
+            DefaultTableModel model = new DefaultTableModel(columns, 0) {
+                @Override public boolean isCellEditable(int row, int column) { return false; }
+            };
+
+            DateTimeFormatter timestampFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss")
+                    .withZone(java.time.ZoneId.systemDefault());
+
+            for (UserDAO.LoginHistory item : records) {
+                model.addRow(new Object[]{
+                        item.getLoggedInAt() == null ? "" : timestampFormat.format(item.getLoggedInAt()),
+                        item.isSuccess() ? "Thành công" : "Thất bại",
+                        item.getFailureReason() == null ? "" : item.getFailureReason(),
+                        item.getIpAddress() == null ? "" : item.getIpAddress(),
+                        item.getUserAgent() == null ? "" : item.getUserAgent()
+                });
+            }
+
+            JTable table = createDialogTable(model);
+            showDataDialog(table, "Lịch sử đăng nhập - User ID " + userId,
+                    "Không có lịch sử đăng nhập cho người dùng này.");
+        } catch (SQLException ex) {
+            showDaoError("Không thể tải lịch sử đăng nhập", ex);
+        }
+    }
+
+    private void showSelectedUserFriends() {
+        Long userId = getSelectedUserId();
+        if (userId == null) return;
+
+        try {
+            List<UserDAO.Friend> records = userDAO.findFriends(userId);
+            String[] columns = {"ID", "Tên đăng nhập", "Họ và tên", "Email", "Ngày kết bạn"};
+            DefaultTableModel model = new DefaultTableModel(columns, 0) {
+                @Override public boolean isCellEditable(int row, int column) { return false; }
+                @Override public Class<?> getColumnClass(int column) {
+                    return column == 0 ? Long.class : String.class;
+                }
+            };
+
+            DateTimeFormatter timestampFormat = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")
+                    .withZone(java.time.ZoneId.systemDefault());
+
+            for (UserDAO.Friend friend : records) {
+                model.addRow(new Object[]{
+                        friend.getId(), friend.getUsername(), friend.getFullName(),
+                        friend.getEmail(),
+                        friend.getCreatedAt() == null ? "" : timestampFormat.format(friend.getCreatedAt())
+                });
+            }
+
+            JTable table = createDialogTable(model);
+            showDataDialog(table, "Danh sách bạn bè - User ID " + userId,
+                    "Người dùng này chưa có bạn bè.");
+        } catch (SQLException ex) {
+            showDaoError("Không thể tải danh sách bạn bè", ex);
+        }
+    }
+
+    private JTable createDialogTable(DefaultTableModel model) {
+        JTable table = new JTable(model);
+        table.setRowHeight(30);
+        table.setAutoCreateRowSorter(true);
+        table.getTableHeader().setReorderingAllowed(false);
+        return table;
+    }
+
+    private void showDataDialog(JTable table, String title, String emptyMessage) {
+        if (table.getRowCount() == 0) {
+            JOptionPane.showMessageDialog(this, emptyMessage, title, JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        JScrollPane scroll = new JScrollPane(table);
+        scroll.setPreferredSize(new Dimension(850, 320));
+        JOptionPane.showMessageDialog(this, scroll, title, JOptionPane.PLAIN_MESSAGE);
+    }
+
+    private void showDaoError(String message, SQLException ex) {
+        JOptionPane.showMessageDialog(
+                this, message + ".\n\nChi tiết: " + ex.getMessage(),
+                "Lỗi cơ sở dữ liệu", JOptionPane.ERROR_MESSAGE
+        );
+    }
+
+    /**
+     * Xóa mềm tài khoản đang được chọn (đánh dấu deleted_at).
+     */
+    private void deleteSelectedUser() {
+        int viewRow = userTable.getSelectedRow();
+
+        if (viewRow < 0) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Vui lòng chọn một người dùng trong bảng trước.",
+                    "Chưa chọn người dùng",
+                    JOptionPane.WARNING_MESSAGE
+            );
+            return;
+        }
+
+        int modelRow = userTable.convertRowIndexToModel(viewRow);
+        long userId = ((Number) tableModel.getValueAt(modelRow, 0)).longValue();
+        String username = String.valueOf(tableModel.getValueAt(modelRow, 1));
+
+        int confirmation = JOptionPane.showConfirmDialog(
+                this,
+                "Bạn có chắc chắn muốn xóa tài khoản '" + username + "'?\\n"
+                        + "Tài khoản sẽ được ẩn khỏi danh sách, nhưng dữ liệu vẫn được giữ trong cơ sở dữ liệu.",
+                "Xác nhận xóa người dùng",
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE
+        );
+
+        if (confirmation != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        try {
+            userDAO.softDeleteUser(userId);
+
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Đã xóa người dùng thành công.",
+                    "Thành công",
+                    JOptionPane.INFORMATION_MESSAGE
+            );
+
+            loadUsers();
+        } catch (SQLException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Không thể xóa người dùng.\\n\\nChi tiết: " + ex.getMessage(),
+                    "Lỗi xóa người dùng",
+                    JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
+
+    /**
+     * Khóa hoặc mở khóa tài khoản đang được chọn.
+     */
+    private void toggleSelectedUserLock() {
+        int viewRow = userTable.getSelectedRow();
+
+        if (viewRow < 0) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Vui lòng chọn một người dùng trong bảng trước.",
+                    "Chưa chọn người dùng",
+                    JOptionPane.WARNING_MESSAGE
+            );
+            return;
+        }
+
+        int modelRow = userTable.convertRowIndexToModel(viewRow);
+        long userId = ((Number) tableModel.getValueAt(modelRow, 0)).longValue();
+        String currentStatus = String.valueOf(tableModel.getValueAt(modelRow, 7));
+        boolean currentlyLocked = "Đã khóa".equals(currentStatus);
+        boolean lockAccount = !currentlyLocked;
+
+        String action = lockAccount ? "khóa" : "mở khóa";
+        int confirmation = JOptionPane.showConfirmDialog(
+                this,
+                "Bạn có chắc chắn muốn " + action + " tài khoản này?",
+                "Xác nhận " + action + " tài khoản",
+                JOptionPane.YES_NO_OPTION,
+                JOptionPane.QUESTION_MESSAGE
+        );
+
+        if (confirmation != JOptionPane.YES_OPTION) {
+            return;
+        }
+
+        try {
+            userDAO.setLocked(userId, lockAccount);
+
+            JOptionPane.showMessageDialog(
+                    this,
+                    lockAccount
+                            ? "Đã khóa tài khoản thành công."
+                            : "Đã mở khóa tài khoản thành công.",
+                    "Thành công",
+                    JOptionPane.INFORMATION_MESSAGE
+            );
+
+            loadUsers();
+        } catch (SQLException | IllegalArgumentException ex) {
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Không thể " + action + " tài khoản.\\n\\nChi tiết: " + ex.getMessage(),
+                    "Lỗi cập nhật trạng thái",
+                    JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
+
+    private void addFormRow(
+            JPanel form,
+            GridBagConstraints gbc,
+            int row,
+            String label,
+            JComponent field
+    ) {
+        gbc.gridy = row;
+
+        gbc.gridx = 0;
+        gbc.weightx = 0;
+        form.add(new JLabel(label), gbc);
+
+        gbc.gridx = 1;
+        gbc.weightx = 1;
+        form.add(field, gbc);
+    }
+
+    /**
+     * Truy vấn dữ liệu từ PostgreSQL thông qua UserDAO và cập nhật JTable.
+     */
+    private void loadUsers() {
+        if (tableModel == null) {
+            return;
+        }
+
+        String keyword = searchField == null ? "" : searchField.getText().trim();
+
+        String selectedStatus = statusFilter == null
+                ? "Tất cả trạng thái"
+                : (String) statusFilter.getSelectedItem();
+
+        String statusForDAO;
+        if ("Đang hoạt động".equals(selectedStatus)) {
+            statusForDAO = "active";
+        } else if ("Đã khóa".equals(selectedStatus)) {
+            statusForDAO = "locked";
+        } else {
+            statusForDAO = "all";
+        }
+
+        try {
+            List<User> users = userDAO.findUsers(
+                    keyword,
+                    statusForDAO,
+                    SortBy.NAME
+            );
+
+            tableModel.setRowCount(0);
+
+            for (User user : users) {
+                tableModel.addRow(new Object[]{
+                        user.getId(),
+                        user.getUsername(),
+                        user.getFullName(),
+                        nullToEmpty(user.getAddress()),
+                        user.getEmail(),
+                        formatGender(user.getGender()),
+                        user.getDateOfBirth() == null
+                                ? ""
+                                : user.getDateOfBirth().format(DATE_FORMAT),
+                        user.isLocked() ? "Đã khóa" : "Đang hoạt động"
+                });
+            }
+
+        } catch (SQLException ex) {
+            ex.printStackTrace();
+
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Không thể tải danh sách người dùng từ cơ sở dữ liệu.\n"
+                            + "Vui lòng kiểm tra kết nối PostgreSQL và cấu hình database.\n\n"
+                            + "Chi tiết: " + ex.getMessage(),
+                    "Lỗi tải dữ liệu",
+                    JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
+
+    private String formatGender(String gender) {
+        if (gender == null || gender.isBlank()) {
+            return "";
+        }
+
+        switch (gender.toLowerCase()) {
+            case "male":
+                return "Nam";
+            case "female":
+                return "Nữ";
+            case "other":
+                return "Khác";
+            default:
+                return gender;
+        }
+    }
+
+    private String nullToEmpty(String value) {
+        return value == null ? "" : value;
     }
 }
