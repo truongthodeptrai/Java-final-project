@@ -1,164 +1,210 @@
+
 package admin;
+
+import common.DBConnection;
 
 import javax.swing.*;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.format.DateTimeFormatter;
 
 public class LoginHistoryPanel extends JPanel {
 
     private final Color BACKGROUND_COLOR =
-        new Color(245, 247, 250);
+            new Color(245, 247, 250);
 
     private final Color TEXT_COLOR =
-        new Color(30, 45, 65);
+            new Color(30, 45, 65);
+
+    private final DefaultTableModel model;
+    private final JTable table;
+
+    private final DateTimeFormatter formatter =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
 
     public LoginHistoryPanel() {
 
         setLayout(new BorderLayout(0, 25));
-
         setBackground(BACKGROUND_COLOR);
 
         setBorder(
-            BorderFactory.createEmptyBorder(30, 35, 30, 35)
+                BorderFactory.createEmptyBorder(30, 35, 30, 35)
         );
 
-        // Tiêu đề trang
-        add(createHeading(), BorderLayout.NORTH);
+        String[] columns = {
+                "Thời gian đăng nhập",
+                "Tên đăng nhập",
+                "Họ và tên"
+        };
 
-        // Bảng lịch sử đăng nhập
+        model = new DefaultTableModel(columns, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+
+        table = new JTable(model);
+
+        styleTable();
+
+        add(createHeading(), BorderLayout.NORTH);
         add(createLoginTable(), BorderLayout.CENTER);
+
+        loadLoginHistory();
     }
 
-    // Tạo phần tiêu đề trang
     private JPanel createHeading() {
 
         JPanel panel = new JPanel();
-
-        panel.setLayout(
-            new BoxLayout(panel, BoxLayout.Y_AXIS)
-        );
-
+        panel.setLayout(new BoxLayout(panel, BoxLayout.Y_AXIS));
         panel.setBackground(BACKGROUND_COLOR);
 
         JLabel title = new JLabel("Lịch sử đăng nhập");
 
-        title.setFont(
-            new Font("Arial", Font.BOLD, 28)
-        );
-
+        title.setFont(new Font("Arial", Font.BOLD, 28));
         title.setForeground(TEXT_COLOR);
 
         JLabel description = new JLabel(
-            "Xem lịch sử đăng nhập của người dùng đã đăng ký"
+                "Xem danh sách đăng nhập của toàn bộ người dùng"
         );
 
-        description.setFont(
-            new Font("Arial", Font.PLAIN, 14)
-        );
-
+        description.setFont(new Font("Arial", Font.PLAIN, 14));
         description.setForeground(Color.GRAY);
 
         panel.add(title);
-
         panel.add(Box.createVerticalStrut(8));
-
         panel.add(description);
 
         return panel;
     }
 
-    // Tạo bảng lịch sử đăng nhập
     private JPanel createLoginTable() {
 
-        JPanel panel = new JPanel(
-            new BorderLayout(0, 15)
-        );
-
+        JPanel panel = new JPanel(new BorderLayout(0, 15));
         panel.setBackground(Color.WHITE);
 
         panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
-                BorderFactory.createEmptyBorder(
-                    20, 20, 20, 20
+                BorderFactory.createCompoundBorder(
+                        BorderFactory.createLineBorder(
+                                new Color(225, 230, 238)
+                        ),
+                        BorderFactory.createEmptyBorder(
+                                20, 20, 20, 20
+                        )
                 )
-            )
         );
+
+        JPanel topPanel = new JPanel(new BorderLayout());
+
+        topPanel.setBackground(Color.WHITE);
 
         JLabel title = new JLabel("Danh sách đăng nhập");
 
-        title.setFont(
-            new Font("Arial", Font.BOLD, 18)
-        );
-
+        title.setFont(new Font("Arial", Font.BOLD, 18));
         title.setForeground(TEXT_COLOR);
 
-        panel.add(title, BorderLayout.NORTH);
+        JButton refreshButton = new JButton("Làm mới");
 
-        // Các cột của bảng
-        String[] columns = {
-            "Thời gian đăng nhập",
-            "Tên đăng nhập",
-            "Họ và tên"
-        };
+        refreshButton.setFont(
+                new Font("Arial", Font.BOLD, 12)
+        );
 
-        // Dữ liệu lịch sử đăng nhập mẫu
-        Object[][] data = {
-            {"21/11/2026 08:30", "john123", "John Smith"},
-            {"21/11/2026 08:15", "mary456", "Mary Johnson"},
-            {"21/11/2026 07:45", "alex789", "Alex Brown"},
-            {"20/11/2026 22:30", "david101", "David Wilson"},
-            {"20/11/2026 21:55", "sarah202", "Sarah Davis"},
-            {"20/11/2026 20:40", "john123", "John Smith"},
-            {"20/11/2026 19:15", "mary456", "Mary Johnson"}
-        };
+        refreshButton.setFocusPainted(false);
 
-        DefaultTableModel model = new DefaultTableModel(
-            data, columns
-        ) {
+        refreshButton.addActionListener(e -> loadLoginHistory());
 
-            @Override
-            public boolean isCellEditable(
-                int row, int column
-            ) {
-                return false;
-            }
-        };
+        topPanel.add(title, BorderLayout.WEST);
+        topPanel.add(refreshButton, BorderLayout.EAST);
 
-        JTable table = new JTable(model);
+        panel.add(topPanel, BorderLayout.NORTH);
+
+        JScrollPane scrollPane = new JScrollPane(table);
+
+        scrollPane.setBorder(BorderFactory.createEmptyBorder());
+
+        panel.add(scrollPane, BorderLayout.CENTER);
+
+        return panel;
+    }
+
+    private void styleTable() {
 
         table.setRowHeight(40);
 
         table.setFont(
-            new Font("Arial", Font.PLAIN, 13)
+                new Font("Arial", Font.PLAIN, 13)
         );
 
         table.getTableHeader().setFont(
-            new Font("Arial", Font.BOLD, 13)
+                new Font("Arial", Font.BOLD, 13)
         );
 
         table.getTableHeader().setBackground(
-            new Color(240, 243, 248)
+                new Color(240, 243, 248)
         );
 
         table.setSelectionBackground(
-            new Color(225, 235, 250)
+                new Color(225, 235, 250)
         );
 
         table.setShowVerticalLines(false);
 
         table.setFillsViewportHeight(true);
+    }
 
-        JScrollPane scrollPane = new JScrollPane(table);
+    private void loadLoginHistory() {
 
-        scrollPane.setBorder(
-            BorderFactory.createEmptyBorder()
-        );
+        model.setRowCount(0);
 
-        panel.add(scrollPane, BorderLayout.CENTER);
+        String sql =
+                "SELECT logged_in_at, username, full_name " +
+                "FROM v_login_list " +
+                "ORDER BY logged_in_at DESC, id DESC";
 
-        return panel;
+        try (Connection conn = DBConnection.getConnection();
+             PreparedStatement ps = conn.prepareStatement(sql);
+             ResultSet rs = ps.executeQuery()) {
+
+            while (rs.next()) {
+
+                Timestamp timestamp =
+                        rs.getTimestamp("logged_in_at");
+
+                String loginTime = "";
+
+                if (timestamp != null) {
+                    loginTime = formatter.format(
+                            timestamp.toLocalDateTime()
+                    );
+                }
+
+                String username = rs.getString("username");
+                String fullName = rs.getString("full_name");
+
+                model.addRow(new Object[]{
+                        loginTime,
+                        username,
+                        fullName
+                });
+            }
+
+        } catch (SQLException ex) {
+
+            JOptionPane.showMessageDialog(
+                    this,
+                    "Không thể tải lịch sử đăng nhập:\n"
+                            + ex.getMessage(),
+                    "Lỗi cơ sở dữ liệu",
+                    JOptionPane.ERROR_MESSAGE
+            );
+
+            ex.printStackTrace();
+        }
     }
 }
