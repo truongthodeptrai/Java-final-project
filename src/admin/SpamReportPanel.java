@@ -1,8 +1,19 @@
+
 package admin;
 
+import common.DBConnection;
+
 import javax.swing.*;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
 import javax.swing.table.DefaultTableModel;
 import java.awt.*;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.format.DateTimeFormatter;
 
 public class SpamReportPanel extends JPanel {
 
@@ -15,40 +26,240 @@ public class SpamReportPanel extends JPanel {
     private final Color BLUE_COLOR =
         new Color(45, 105, 190);
 
+    private final JTextField searchField;
+    private final JComboBox<String> dateFilter;
+    private final JComboBox<String> sortFilter;
+
+    private final JTable reportTable;
+    private final DefaultTableModel tableModel;
+
+    private static final DateTimeFormatter DATE_FORMAT =
+        DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
+
     public SpamReportPanel() {
 
         setLayout(new BorderLayout(0, 25));
-
         setBackground(BACKGROUND_COLOR);
 
         setBorder(
             BorderFactory.createEmptyBorder(30, 35, 30, 35)
         );
 
-        // Tiêu đề trang
         add(createHeading(), BorderLayout.NORTH);
 
-        // Nội dung chính
         JPanel mainContent = new JPanel(
             new BorderLayout(0, 20)
         );
 
         mainContent.setBackground(BACKGROUND_COLOR);
 
-        mainContent.add(
-            createToolbar(),
-            BorderLayout.NORTH
+        // Toolbar
+        JPanel toolbar = new JPanel(
+            new FlowLayout(FlowLayout.LEFT, 12, 10)
         );
 
-        mainContent.add(
-            createReportTable(),
-            BorderLayout.CENTER
+        toolbar.setBackground(Color.WHITE);
+
+        toolbar.setBorder(
+            BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(
+                    new Color(225, 230, 238)
+                ),
+                BorderFactory.createEmptyBorder(5, 10, 5, 10)
+            )
         );
+
+        searchField = new JTextField(18);
+        searchField.setFont(
+            new Font("Arial", Font.PLAIN, 13)
+        );
+        searchField.setToolTipText(
+            "Tìm theo username người bị báo cáo hoặc người báo cáo"
+        );
+
+        String[] dateOptions = {
+            "Tất cả thời gian",
+            "Hôm nay",
+            "7 ngày qua",
+            "30 ngày qua"
+        };
+
+        dateFilter = new JComboBox<>(dateOptions);
+
+        dateFilter.setFont(
+            new Font("Arial", Font.PLAIN, 13)
+        );
+
+        String[] sortOptions = {
+            "Thời gian báo cáo",
+            "Tên đăng nhập"
+        };
+
+        sortFilter = new JComboBox<>(sortOptions);
+
+        sortFilter.setFont(
+            new Font("Arial", Font.PLAIN, 13)
+        );
+
+        JButton refreshButton = new JButton("Làm mới");
+
+        JButton lockButton = new JButton(
+            "Khóa tài khoản được chọn"
+        );
+
+        lockButton.setFont(
+            new Font("Arial", Font.BOLD, 13)
+        );
+
+        lockButton.setForeground(Color.WHITE);
+        lockButton.setBackground(BLUE_COLOR);
+        lockButton.setFocusPainted(false);
+        lockButton.setBorderPainted(false);
+
+        toolbar.add(searchField);
+        toolbar.add(new JLabel("Ngày báo cáo:"));
+        toolbar.add(dateFilter);
+        toolbar.add(new JLabel("Sắp xếp theo:"));
+        toolbar.add(sortFilter);
+        toolbar.add(refreshButton);
+        toolbar.add(lockButton);
+
+        mainContent.add(toolbar, BorderLayout.NORTH);
+
+        // Bảng báo cáo
+        String[] columns = {
+            "ID",
+            "User ID",
+            "Người dùng bị báo cáo",
+            "Người báo cáo",
+            "Lý do",
+            "Thời gian báo cáo",
+            "Trạng thái"
+        };
+
+        tableModel = new DefaultTableModel(
+            columns, 0
+        ) {
+            @Override
+            public boolean isCellEditable(
+                int row, int column
+            ) {
+                return false;
+            }
+        };
+
+        reportTable = new JTable(tableModel);
+
+        reportTable.setRowHeight(40);
+
+        reportTable.setFont(
+            new Font("Arial", Font.PLAIN, 13)
+        );
+
+        reportTable.getTableHeader().setFont(
+            new Font("Arial", Font.BOLD, 13)
+        );
+
+        reportTable.getTableHeader().setBackground(
+            new Color(240, 243, 248)
+        );
+
+        reportTable.setSelectionBackground(
+            new Color(225, 235, 250)
+        );
+
+        reportTable.setShowVerticalLines(false);
+        reportTable.setFillsViewportHeight(true);
+
+        // Ẩn hai cột ID nội bộ
+        reportTable.removeColumn(
+            reportTable.getColumnModel().getColumn(0)
+        );
+
+        reportTable.removeColumn(
+            reportTable.getColumnModel().getColumn(0)
+        );
+
+        JScrollPane scrollPane =
+            new JScrollPane(reportTable);
+
+        scrollPane.setBorder(
+            BorderFactory.createEmptyBorder()
+        );
+
+        JPanel tablePanel = new JPanel(
+            new BorderLayout(0, 15)
+        );
+
+        tablePanel.setBackground(Color.WHITE);
+
+        tablePanel.setBorder(
+            BorderFactory.createCompoundBorder(
+                BorderFactory.createLineBorder(
+                    new Color(225, 230, 238)
+                ),
+                BorderFactory.createEmptyBorder(
+                    20, 20, 20, 20
+                )
+            )
+        );
+
+        JLabel tableTitle = new JLabel(
+            "Danh sách báo cáo spam"
+        );
+
+        tableTitle.setFont(
+            new Font("Arial", Font.BOLD, 18)
+        );
+
+        tableTitle.setForeground(TEXT_COLOR);
+
+        tablePanel.add(tableTitle, BorderLayout.NORTH);
+        tablePanel.add(scrollPane, BorderLayout.CENTER);
+
+        mainContent.add(tablePanel, BorderLayout.CENTER);
 
         add(mainContent, BorderLayout.CENTER);
+
+        // Sự kiện tìm kiếm
+        searchField.getDocument().addDocumentListener(
+            new DocumentListener() {
+
+                @Override
+                public void insertUpdate(DocumentEvent e) {
+                    loadReports();
+                }
+
+                @Override
+                public void removeUpdate(DocumentEvent e) {
+                    loadReports();
+                }
+
+                @Override
+                public void changedUpdate(DocumentEvent e) {
+                    loadReports();
+                }
+            }
+        );
+
+        // Sự kiện lọc thời gian
+        dateFilter.addActionListener(e -> loadReports());
+
+        // Sự kiện sắp xếp
+        sortFilter.addActionListener(e -> loadReports());
+
+        // Làm mới
+        refreshButton.addActionListener(e -> loadReports());
+
+        // Khóa tài khoản
+        lockButton.addActionListener(
+            e -> lockSelectedReportedUser()
+        );
+
+        // Tải dữ liệu ban đầu
+        loadReports();
     }
 
-    // Tạo phần tiêu đề trang
     private JPanel createHeading() {
 
         JPanel panel = new JPanel();
@@ -78,232 +289,321 @@ public class SpamReportPanel extends JPanel {
         description.setForeground(Color.GRAY);
 
         panel.add(title);
-
         panel.add(Box.createVerticalStrut(8));
-
         panel.add(description);
 
         return panel;
     }
 
-    // Tạo thanh công cụ tìm kiếm, lọc và sắp xếp
-    private JPanel createToolbar() {
+    // Tải báo cáo từ v_spam_report_list
+    private void loadReports() {
 
-        JPanel panel = new JPanel(
-            new FlowLayout(FlowLayout.LEFT, 12, 10)
-        );
+        String keyword = searchField.getText().trim();
 
-        panel.setBackground(Color.WHITE);
+        String dateCondition = "";
 
-        panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
-                BorderFactory.createEmptyBorder(5, 10, 5, 10)
-            )
-        );
+        String selectedDate =
+            (String) dateFilter.getSelectedItem();
 
-        // Ô tìm kiếm
-        JTextField searchField = new JTextField(18);
+        if ("Hôm nay".equals(selectedDate)) {
+            dateCondition =
+                " AND created_at >= CURRENT_DATE";
+        } else if ("7 ngày qua".equals(selectedDate)) {
+            dateCondition =
+                " AND created_at >= NOW() - INTERVAL '7 days'";
+        } else if ("30 ngày qua".equals(selectedDate)) {
+            dateCondition =
+                " AND created_at >= NOW() - INTERVAL '30 days'";
+        }
 
-        searchField.setFont(
-            new Font("Arial", Font.PLAIN, 13)
-        );
+        String orderBy;
 
-        searchField.setText("Tìm kiếm...");
-        searchField.setForeground(Color.GRAY);
+        if ("Tên đăng nhập".equals(sortFilter.getSelectedItem())) {
+            orderBy =
+                "lower(reported_username) ASC, created_at DESC, id DESC";
+        } else {
+            orderBy =
+                "created_at DESC, id DESC";
+        }
 
-        searchField.addFocusListener(
-            new java.awt.event.FocusAdapter() {
+        String sql =
+            "SELECT id, created_at, reason, status, " +
+            "reported_user_id, reported_username, reporter_username " +
+            "FROM v_spam_report_list " +
+            "WHERE (reported_username ILIKE ? " +
+            "OR reporter_username ILIKE ?) " +
+            dateCondition +
+            " ORDER BY " + orderBy;
 
-                @Override
-                public void focusGained(
-                    java.awt.event.FocusEvent e
-                ) {
+        tableModel.setRowCount(0);
 
-                    if (searchField.getText().equals("Tìm kiếm...")) {
-                        searchField.setText("");
-                        searchField.setForeground(Color.BLACK);
-                    }
-                }
-
-                @Override
-                public void focusLost(
-                    java.awt.event.FocusEvent e
-                ) {
-
-                    if (searchField.getText().isEmpty()) {
-                        searchField.setText("Tìm kiếm...");
-                        searchField.setForeground(Color.GRAY);
-                    }
-                }
-            }
-        );
-
-        // Bộ lọc ngày báo cáo
-        String[] dateOptions = {
-            "Tất cả thời gian",
-            "Hôm nay",
-            "7 ngày qua",
-            "30 ngày qua"
-        };
-
-        JComboBox<String> dateFilter =
-            new JComboBox<>(dateOptions);
-
-        dateFilter.setFont(
-            new Font("Arial", Font.PLAIN, 13)
-        );
-
-        // Các tùy chọn sắp xếp
-        String[] sortOptions = {
-            "Thời gian báo cáo",
-            "Tên đăng nhập"
-        };
-
-        JComboBox<String> sortFilter =
-            new JComboBox<>(sortOptions);
-
-        sortFilter.setFont(
-            new Font("Arial", Font.PLAIN, 13)
-        );
-
-        // Nút khóa tài khoản
-        JButton lockButton = new JButton(
-            "Khóa tài khoản được chọn"
-        );
-
-        lockButton.setFont(
-            new Font("Arial", Font.BOLD, 13)
-        );
-
-        lockButton.setForeground(Color.WHITE);
-
-        lockButton.setBackground(BLUE_COLOR);
-
-        lockButton.setFocusPainted(false);
-
-        lockButton.setBorderPainted(false);
-
-        panel.add(searchField);
-
-        panel.add(new JLabel("Ngày báo cáo:"));
-
-        panel.add(dateFilter);
-
-        panel.add(new JLabel("Sắp xếp theo:"));
-
-        panel.add(sortFilter);
-
-        panel.add(lockButton);
-
-        return panel;
-    }
-
-    // Tạo bảng báo cáo spam
-    private JPanel createReportTable() {
-
-        JPanel panel = new JPanel(
-            new BorderLayout(0, 15)
-        );
-
-        panel.setBackground(Color.WHITE);
-
-        panel.setBorder(
-            BorderFactory.createCompoundBorder(
-                BorderFactory.createLineBorder(
-                    new Color(225, 230, 238)
-                ),
-                BorderFactory.createEmptyBorder(
-                    20, 20, 20, 20
-                )
-            )
-        );
-
-        JLabel title = new JLabel("Danh sách báo cáo");
-
-        title.setFont(
-            new Font("Arial", Font.BOLD, 18)
-        );
-
-        title.setForeground(TEXT_COLOR);
-
-        panel.add(title, BorderLayout.NORTH);
-
-        // Các cột của bảng
-        String[] columns = {
-            "Người dùng bị báo cáo",
-            "Người báo cáo",
-            "Lý do",
-            "Thời gian báo cáo"
-        };
-
-        // Dữ liệu báo cáo mẫu
-        Object[][] data = {
-            {"spam123", "john123", "Tin nhắn rác",
-                "21/11/2026 08:30"},
-
-            {"user456", "mary456", "Quấy rối",
-                "20/11/2026 15:20"},
-
-            {"bot789", "alex789", "Liên kết đáng ngờ",
-                "19/11/2026 12:45"},
-
-            {"fake101", "david101", "Tài khoản giả mạo",
-                "18/11/2026 19:10"},
-
-            {"spam202", "sarah202", "Tin nhắn rác",
-                "17/11/2026 10:30"},
-
-            {"user303", "peter303", "Nội dung không phù hợp",
-                "16/11/2026 14:15"}
-        };
-
-        DefaultTableModel model = new DefaultTableModel(
-            data, columns
+        try (
+            Connection conn = DBConnection.getConnection();
+            PreparedStatement ps = conn.prepareStatement(sql)
         ) {
 
-            @Override
-            public boolean isCellEditable(
-                int row, int column
-            ) {
-                return false;
+            ps.setString(1, "%" + keyword + "%");
+            ps.setString(2, "%" + keyword + "%");
+
+            try (ResultSet rs = ps.executeQuery()) {
+
+                while (rs.next()) {
+
+                    long reportId = rs.getLong("id");
+
+                    long reportedUserId =
+                        rs.getLong("reported_user_id");
+
+                    Timestamp createdAt =
+                        rs.getTimestamp("created_at");
+
+                    String formattedDate = createdAt == null
+                        ? ""
+                        : createdAt.toLocalDateTime()
+                            .format(DATE_FORMAT);
+
+                    String status =
+                        formatStatus(rs.getString("status"));
+
+                    tableModel.addRow(new Object[] {
+                        reportId,
+                        reportedUserId,
+                        rs.getString("reported_username"),
+                        rs.getString("reporter_username"),
+                        rs.getString("reason"),
+                        formattedDate,
+                        status
+                    });
+                }
             }
-        };
 
-        JTable table = new JTable(model);
+        } catch (SQLException e) {
 
-        table.setRowHeight(40);
+            JOptionPane.showMessageDialog(
+                this,
+                "Không thể tải danh sách báo cáo:\n"
+                    + e.getMessage(),
+                "Lỗi cơ sở dữ liệu",
+                JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
 
-        table.setFont(
-            new Font("Arial", Font.PLAIN, 13)
+    private String formatStatus(String status) {
+
+        if ("pending".equals(status)) {
+            return "Chờ xử lý";
+        }
+
+        if ("resolved".equals(status)) {
+            return "Đã xử lý";
+        }
+
+        if ("dismissed".equals(status)) {
+            return "Đã bỏ qua";
+        }
+
+        return status;
+    }
+
+    // Khóa tài khoản và cập nhật báo cáo trong cùng transaction
+    private void lockSelectedReportedUser() {
+
+        int selectedRow = reportTable.getSelectedRow();
+
+        if (selectedRow == -1) {
+
+            JOptionPane.showMessageDialog(
+                this,
+                "Vui lòng chọn một báo cáo trước.",
+                "Thông báo",
+                JOptionPane.INFORMATION_MESSAGE
+            );
+
+            return;
+        }
+
+        int modelRow =
+            reportTable.convertRowIndexToModel(selectedRow);
+
+        long reportId =
+            ((Number) tableModel.getValueAt(
+                modelRow, 0
+            )).longValue();
+
+        long reportedUserId =
+            ((Number) tableModel.getValueAt(
+                modelRow, 1
+            )).longValue();
+
+        String username =
+            String.valueOf(
+                tableModel.getValueAt(modelRow, 2)
+            );
+
+        String status =
+            String.valueOf(
+                tableModel.getValueAt(modelRow, 6)
+            );
+
+        if (!"Chờ xử lý".equals(status)) {
+
+            JOptionPane.showMessageDialog(
+                this,
+                "Báo cáo này đã được xử lý hoặc đã bị bỏ qua.",
+                "Không thể xử lý",
+                JOptionPane.WARNING_MESSAGE
+            );
+
+            return;
+        }
+
+        int confirmation = JOptionPane.showConfirmDialog(
+            this,
+            "Bạn có chắc chắn muốn khóa tài khoản "
+                + username + "?\n\n"
+                + "Báo cáo sẽ được chuyển sang trạng thái resolved.",
+            "Xác nhận khóa tài khoản",
+            JOptionPane.YES_NO_OPTION,
+            JOptionPane.WARNING_MESSAGE
         );
 
-        table.getTableHeader().setFont(
-            new Font("Arial", Font.BOLD, 13)
-        );
+        if (confirmation != JOptionPane.YES_OPTION) {
+            return;
+        }
 
-        table.getTableHeader().setBackground(
-            new Color(240, 243, 248)
-        );
+        try {
+            processLockAndResolve(reportId, reportedUserId);
 
-        table.setSelectionBackground(
-            new Color(225, 235, 250)
-        );
+            JOptionPane.showMessageDialog(
+                this,
+                "Đã khóa tài khoản " + username
+                    + " và cập nhật báo cáo thành công.",
+                "Thành công",
+                JOptionPane.INFORMATION_MESSAGE
+            );
 
-        table.setShowVerticalLines(false);
+            loadReports();
 
-        table.setFillsViewportHeight(true);
+        } catch (SQLException e) {
 
-        JScrollPane scrollPane = new JScrollPane(table);
+            JOptionPane.showMessageDialog(
+                this,
+                "Không thể xử lý báo cáo:\n" + e.getMessage(),
+                "Lỗi",
+                JOptionPane.ERROR_MESSAGE
+            );
+        }
+    }
 
-        scrollPane.setBorder(
-            BorderFactory.createEmptyBorder()
-        );
+    // Thực hiện hai thao tác trong một transaction
+    private void processLockAndResolve(
+        long reportId,
+        long reportedUserId
+    ) throws SQLException {
 
-        panel.add(scrollPane, BorderLayout.CENTER);
+        String checkReportSql =
+            "SELECT reported_user_id, status " +
+            "FROM spam_reports " +
+            "WHERE id = ? " +
+            "FOR UPDATE";
 
-        return panel;
+        String lockUserSql =
+            "UPDATE users " +
+            "SET status = 'locked', locked_at = now() " +
+            "WHERE id = ? AND deleted_at IS NULL";
+
+        String resolveReportSql =
+            "UPDATE spam_reports " +
+            "SET status = 'resolved', handled_at = now() " +
+            "WHERE id = ? AND status = 'pending'";
+
+        try (Connection conn = DBConnection.getConnection()) {
+
+            conn.setAutoCommit(false);
+
+            try {
+
+                // Kiểm tra và khóa bản ghi báo cáo
+                try (PreparedStatement ps =
+                         conn.prepareStatement(checkReportSql)) {
+
+                    ps.setLong(1, reportId);
+
+                    try (ResultSet rs = ps.executeQuery()) {
+
+                        if (!rs.next()) {
+                            throw new SQLException(
+                                "Không tìm thấy báo cáo."
+                            );
+                        }
+
+                        long actualUserId =
+                            rs.getLong("reported_user_id");
+
+                        String reportStatus =
+                            rs.getString("status");
+
+                        if (actualUserId != reportedUserId) {
+                            throw new SQLException(
+                                "Thông tin tài khoản trong báo cáo không hợp lệ."
+                            );
+                        }
+
+                        if (!"pending".equals(reportStatus)) {
+                            throw new SQLException(
+                                "Báo cáo không còn ở trạng thái pending."
+                            );
+                        }
+                    }
+                }
+
+                // Khóa tài khoản bị báo cáo
+                try (PreparedStatement ps =
+                         conn.prepareStatement(lockUserSql)) {
+
+                    ps.setLong(1, reportedUserId);
+
+                    if (ps.executeUpdate() != 1) {
+                        throw new SQLException(
+                            "Không thể khóa tài khoản. "
+                                + "Tài khoản có thể đã bị xóa."
+                        );
+                    }
+                }
+
+                // Đánh dấu báo cáo đã xử lý
+                try (PreparedStatement ps =
+                         conn.prepareStatement(resolveReportSql)) {
+
+                    ps.setLong(1, reportId);
+
+                    if (ps.executeUpdate() != 1) {
+                        throw new SQLException(
+                            "Không thể cập nhật trạng thái báo cáo."
+                        );
+                    }
+                }
+
+                conn.commit();
+
+            } catch (SQLException | RuntimeException e) {
+
+                try {
+                    conn.rollback();
+                } catch (SQLException rollbackError) {
+                    e.addSuppressed(rollbackError);
+                }
+
+                throw e;
+
+            } finally {
+                try {
+                    conn.setAutoCommit(true);
+                } catch (SQLException ignored) {
+                    // Kết nối sẽ được đóng bởi try-with-resources
+                }
+            }
+        }
     }
 }
