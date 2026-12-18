@@ -198,18 +198,11 @@ public class RegistrationChartPanel extends JPanel {
             e.printStackTrace();
         }
 
-        // Luôn bổ sung năm hiện tại để có thể xem dữ liệu 0
         int currentYear = Year.now().getValue();
-
-        if (!years.contains(currentYear)) {
-            years.add(currentYear);
-        }
-
-        Collections.sort(years, Collections.reverseOrder());
 
         yearComboBox.removeAllItems();
 
-        for (Integer year : years) {
+        for (int year = currentYear; year >= 2020; year--) {
             yearComboBox.addItem(year);
         }
     }
