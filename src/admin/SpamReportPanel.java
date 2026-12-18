@@ -55,7 +55,7 @@ public class SpamReportPanel extends JPanel {
 
         // Toolbar
         JPanel toolbar = new JPanel(
-            new FlowLayout(FlowLayout.LEFT, 12, 10)
+            new WrapToolbarLayout(12, 10)
         );
 
         toolbar.setBackground(Color.WHITE);
@@ -74,7 +74,7 @@ public class SpamReportPanel extends JPanel {
             new Font("Arial", Font.PLAIN, 13)
         );
         searchField.setToolTipText(
-            "Tìm theo username người bị báo cáo hoặc người báo cáo"
+            "Tìm tên đăng nhập hoặc email của người bị báo cáo hoặc người báo cáo"
         );
 
         String[] dateOptions = {
@@ -116,6 +116,7 @@ public class SpamReportPanel extends JPanel {
         lockButton.setFocusPainted(false);
         lockButton.setBorderPainted(false);
 
+        toolbar.add(new JLabel("Tên đăng nhập / email:"));
         toolbar.add(searchField);
         toolbar.add(new JLabel("Ngày báo cáo:"));
         toolbar.add(dateFilter);
@@ -134,7 +135,9 @@ public class SpamReportPanel extends JPanel {
             "Người báo cáo",
             "Lý do",
             "Thời gian báo cáo",
-            "Trạng thái"
+            "Trạng thái",
+            "Email người bị báo cáo",
+            "Email người báo cáo"
         };
 
         tableModel = new DefaultTableModel(
@@ -148,8 +151,16 @@ public class SpamReportPanel extends JPanel {
             }
         };
 
-        reportTable = new JTable(tableModel);
-
+        reportTable = new JTable(tableModel) {
+            @Override
+            public String getToolTipText(java.awt.event.MouseEvent event) {
+                int row = rowAtPoint(event.getPoint());
+                int column = columnAtPoint(event.getPoint());
+                if (row < 0 || column < 0) return null;
+                Object value = getValueAt(row, column);
+                return value == null ? null : value.toString();
+            }
+        };
         reportTable.setRowHeight(40);
 
         reportTable.setFont(
@@ -179,6 +190,13 @@ public class SpamReportPanel extends JPanel {
         reportTable.removeColumn(
             reportTable.getColumnModel().getColumn(0)
         );
+
+        // Email dài hơn tên tài khoản; cho phép cuộn ngang tại màn hình nhỏ.
+        int[] widths = {165, 145, 180, 150, 100, 195, 195};
+        reportTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
+        for (int i = 0; i < widths.length; i++) {
+            reportTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
+        }
 
         JScrollPane scrollPane =
             new JScrollPane(reportTable);
@@ -307,31 +325,35 @@ public class SpamReportPanel extends JPanel {
 
         if ("Hôm nay".equals(selectedDate)) {
             dateCondition =
-                " AND created_at >= CURRENT_DATE";
+                " AND v.created_at >= CURRENT_DATE";
         } else if ("7 ngày qua".equals(selectedDate)) {
             dateCondition =
-                " AND created_at >= NOW() - INTERVAL '7 days'";
+                " AND v.created_at >= NOW() - INTERVAL '7 days'";
         } else if ("30 ngày qua".equals(selectedDate)) {
             dateCondition =
-                " AND created_at >= NOW() - INTERVAL '30 days'";
+                " AND v.created_at >= NOW() - INTERVAL '30 days'";
         }
 
         String orderBy;
 
         if ("Tên đăng nhập".equals(sortFilter.getSelectedItem())) {
             orderBy =
-                "lower(reported_username) ASC, created_at DESC, id DESC";
+                "lower(v.reported_username) ASC, v.created_at DESC, v.id DESC";
         } else {
             orderBy =
-                "created_at DESC, id DESC";
+                "v.created_at DESC, v.id DESC";
         }
 
         String sql =
-            "SELECT id, created_at, reason, status, " +
-            "reported_user_id, reported_username, reporter_username " +
-            "FROM v_spam_report_list " +
-            "WHERE (reported_username ILIKE ? " +
-            "OR reporter_username ILIKE ?) " +
+            "SELECT v.id, v.created_at, v.reason, v.status, " +
+            "v.reported_user_id, v.reported_username, v.reporter_username, " +
+            "ru.email AS reported_email, rp.email AS reporter_email " +
+            "FROM v_spam_report_list v " +
+            "JOIN spam_reports sr ON sr.id = v.id " +
+            "JOIN users ru ON ru.id = v.reported_user_id " +
+            "JOIN users rp ON rp.id = sr.reporter_id " +
+            "WHERE (v.reported_username ILIKE ? OR v.reporter_username ILIKE ? " +
+            "OR ru.email ILIKE ? OR rp.email ILIKE ?) " +
             dateCondition +
             " ORDER BY " + orderBy;
 
@@ -344,6 +366,8 @@ public class SpamReportPanel extends JPanel {
 
             ps.setString(1, "%" + keyword + "%");
             ps.setString(2, "%" + keyword + "%");
+            ps.setString(3, "%" + keyword + "%");
+            ps.setString(4, "%" + keyword + "%");
 
             try (ResultSet rs = ps.executeQuery()) {
 
@@ -372,7 +396,9 @@ public class SpamReportPanel extends JPanel {
                         rs.getString("reporter_username"),
                         rs.getString("reason"),
                         formattedDate,
-                        status
+                        status,
+                        rs.getString("reported_email"),
+                        rs.getString("reporter_email")
                     });
                 }
             }
