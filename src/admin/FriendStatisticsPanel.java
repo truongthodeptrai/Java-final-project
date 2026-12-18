@@ -99,7 +99,7 @@ public class FriendStatisticsPanel extends JPanel {
     private JPanel createToolbar() {
 
         JPanel panel = new JPanel(
-                new FlowLayout(FlowLayout.LEFT, 12, 10)
+                new WrapToolbarLayout(12, 10)
         );
 
         panel.setBackground(Color.WHITE);
