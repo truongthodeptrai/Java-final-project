@@ -30,11 +30,11 @@ public class MainFrame extends JFrame {
         setLocationRelativeTo(null);
         setLayout(new BorderLayout());
 
-        add(new Sidebar(this::showPage), BorderLayout.WEST);
+        add(new Sidebar(this::showPage, username, this::logout), BorderLayout.WEST);
 
         JPanel mainArea = new JPanel(new BorderLayout());
         mainArea.setBackground(BACKGROUND_COLOR);
-        mainArea.add(createHeader(username), BorderLayout.NORTH);
+        mainArea.add(createHeader(), BorderLayout.NORTH);
         contentPanel.setBackground(BACKGROUND_COLOR);
         mainArea.add(contentPanel, BorderLayout.CENTER);
         add(mainArea, BorderLayout.CENTER);
@@ -42,7 +42,7 @@ public class MainFrame extends JFrame {
         showPage("dashboard");
     }
 
-    private JPanel createHeader(String username) {
+    private JPanel createHeader() {
         JPanel header = new JPanel(new BorderLayout());
         header.setBackground(Color.WHITE);
         header.setBorder(BorderFactory.createEmptyBorder(20, 30, 20, 30));
@@ -51,10 +51,18 @@ public class MainFrame extends JFrame {
         title.setFont(new Font("Arial", Font.BOLD, 20));
         title.setForeground(new Color(30, 45, 65));
         header.add(title, BorderLayout.WEST);
-        JLabel account = new JLabel("Admin: " + username);
-        account.setForeground(Color.DARK_GRAY);
-        header.add(account, BorderLayout.EAST);
         return header;
+    }
+
+    // Kết thúc phiên giao diện hiện tại và yêu cầu xác thực lại.
+    private void logout() {
+        if (!isDisplayable()) {
+            return;
+        }
+        dispose();
+        contentPanel.removeAll();
+        pages.clear();
+        SwingUtilities.invokeLater(MainFrame::showLoginAndOpen);
     }
 
     private void showPage(String page) {
