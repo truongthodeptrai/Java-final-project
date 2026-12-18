@@ -1,7 +1,11 @@
 package admin.dao;
 
+import common.ConfigManager;
 import common.DBConnection;
+import common.EmailService;
 import common.PasswordUtil;
+import jakarta.mail.MessagingException;
+import jakarta.mail.internet.InternetAddress;
 
 import java.sql.Connection;
 import java.sql.Date;
@@ -366,6 +370,104 @@ public static final class Friend {
             ps.setString(1, passwordHash);
             ps.setLong(2, userId);
             return ps.executeUpdate() == 1;
+        }
+    }
+
+    /**
+     * Khởi tạo lại mật khẩu người dùng đã chọn và gửi vào email trong database.
+     * Nếu email đã đổi từ lúc Admin xác nhận, yêu cầu xác nhận lại.
+     * SMTP thất bại sẽ rollback cập nhật hash.
+     */
+    public String resetPasswordAndSendEmail(long userId, String confirmedEmail)
+            throws SQLException, MessagingException {
+        if (!ConfigManager.isMailConfigured()) {
+            throw new IllegalStateException(
+                    "Chưa cấu hình SMTP (mail.host, mail.user, mail.password) trong config.properties.");
+        }
+        try (Connection conn = DBConnection.getConnection()) {
+            return resetPasswordAndSendEmail(conn, userId, confirmedEmail,
+                    EmailService::sendPasswordResetEmail);
+        }
+    }
+
+    // Cho phép kiểm thử giao dịch với JDBC và SMTP giả lập, không gửi email thật.
+    @FunctionalInterface
+    interface PasswordEmailSender {
+        void send(String email, String username, String password) throws MessagingException;
+    }
+
+    static String resetPasswordAndSendEmail(Connection conn, long userId,
+                                            String confirmedEmail, PasswordEmailSender sender)
+            throws SQLException, MessagingException {
+        if (userId <= 0 || confirmedEmail == null || confirmedEmail.isBlank()) {
+            throw new IllegalArgumentException("Thông tin tài khoản hoặc email không hợp lệ.");
+        }
+
+        conn.setAutoCommit(false);
+        boolean emailSent = false;
+        try {
+            String username;
+            String email;
+            // Khóa đúng bản ghi theo ID để email/mật khẩu không đổi giữa xác nhận và cập nhật.
+            String selectSql = "SELECT username, email FROM users "
+                    + "WHERE id = ? AND deleted_at IS NULL FOR UPDATE";
+            try (PreparedStatement ps = conn.prepareStatement(selectSql)) {
+                ps.setLong(1, userId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) {
+                        throw new IllegalArgumentException("Tài khoản không tồn tại hoặc đã bị xóa.");
+                    }
+                    username = rs.getString("username");
+                    email = rs.getString("email");
+                }
+            }
+
+            if (email == null || !email.trim().equals(confirmedEmail.trim())) {
+                throw new IllegalArgumentException(
+                        "Email đã thay đổi. Vui lòng làm mới danh sách và xác nhận lại.");
+            }
+
+            // Chỉ gửi tới một địa chỉ email, không chấp nhận chuỗi chứa nhiều người nhận.
+            InternetAddress[] recipients = InternetAddress.parse(email.trim(), true);
+            if (recipients.length != 1 || recipients[0].isGroup()) {
+                throw new IllegalArgumentException("Tài khoản phải có một địa chỉ email hợp lệ.");
+            }
+            recipients[0].validate();
+            String recipient = recipients[0].getAddress();
+
+            String randomPassword = PasswordUtil.generateRandomPassword(16);
+            String hash = PasswordUtil.hashPassword(randomPassword);
+            String updateSql = "UPDATE users SET password_hash = ?, password_changed_at = now() "
+                    + "WHERE id = ? AND deleted_at IS NULL";
+            try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
+                ps.setString(1, hash);
+                ps.setLong(2, userId);
+                if (ps.executeUpdate() != 1) {
+                    throw new SQLException("Không thể cập nhật mật khẩu cho tài khoản đã chọn.");
+                }
+            }
+
+            // Gửi trước commit để giữ mật khẩu cũ nếu SMTP báo lỗi, như luồng User U3.
+            sender.send(recipient, username, randomPassword);
+            emailSent = true;
+            conn.commit();
+            return recipient;
+        } catch (SQLException | MessagingException | RuntimeException ex) {
+            try {
+                conn.rollback();
+            } catch (SQLException rollbackError) {
+                ex.addSuppressed(rollbackError);
+                throw new SQLException(
+                        "Không xác nhận được trạng thái giao dịch. Hãy kiểm tra kết nối/database "
+                                + "trước khi thử lại.", ex);
+            }
+            if (emailSent) {
+                // SMTP đã nhận thư nhưng commit có thể thất bại; hai hệ thống không atomic.
+                throw new SQLException(
+                        "Email có thể đã được gửi nhưng chưa xác nhận được cập nhật mật khẩu. "
+                                + "Kiểm tra database trước khi thử lại.", ex);
+            }
+            throw ex;
         }
     }
 

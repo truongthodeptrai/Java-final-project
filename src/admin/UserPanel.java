@@ -7,13 +7,25 @@ import admin.dao.UserDAO.User;
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumn;
+import javax.swing.table.TableRowSorter;
 import java.awt.*;
 import java.sql.SQLException;
 import java.time.LocalDate;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.text.Collator;
+import java.util.Locale;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ExecutionException;
+
+import jakarta.mail.MessagingException;
 
 public class UserPanel extends JPanel {
 
@@ -30,6 +42,8 @@ public class UserPanel extends JPanel {
 
     private static final DateTimeFormatter DATE_FORMAT =
             DateTimeFormatter.ofPattern("dd/MM/yyyy");
+    private static final DateTimeFormatter CREATED_AT_FORMAT =
+            DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm").withZone(ZoneId.systemDefault());
 
     public UserPanel() {
         setLayout(new BorderLayout(0, 25));
@@ -71,7 +85,7 @@ public class UserPanel extends JPanel {
     }
 
     private JPanel createToolbar() {
-        JPanel panel = new JPanel(new FlowLayout(FlowLayout.LEFT, 12, 10));
+        JPanel panel = new JPanel(new WrapToolbarLayout());
         panel.setBackground(Color.WHITE);
         panel.setBorder(BorderFactory.createCompoundBorder(
                 BorderFactory.createLineBorder(new Color(225, 230, 238)),
@@ -106,6 +120,15 @@ public class UserPanel extends JPanel {
         styleSecondaryButton(editButton);
         editButton.addActionListener(e -> showEditUserDialog());
 
+        JButton passwordButton = new JButton("Cập nhật mật khẩu");
+        styleSecondaryButton(passwordButton);
+        passwordButton.addActionListener(e -> showUpdatePasswordDialog());
+
+        JButton resetPasswordButton = new JButton("Khởi tạo lại mật khẩu");
+        styleSecondaryButton(resetPasswordButton);
+        resetPasswordButton.setToolTipText("Sinh mật khẩu ngẫu nhiên và gửi vào email của người dùng");
+        resetPasswordButton.addActionListener(e -> showResetPasswordDialog());
+
         JButton lockButton = new JButton("Khóa / Mở khóa");
         styleSecondaryButton(lockButton);
         lockButton.addActionListener(e -> toggleSelectedUserLock());
@@ -117,10 +140,12 @@ public class UserPanel extends JPanel {
 
         JButton historyButton = new JButton("Lịch sử đăng nhập");
         styleSecondaryButton(historyButton);
+        historyButton.setToolTipText("Xem lịch sử đăng nhập của tài khoản đang chọn");
         historyButton.addActionListener(e -> showSelectedUserLoginHistory());
 
         JButton friendsButton = new JButton("Danh sách bạn bè");
         styleSecondaryButton(friendsButton);
+        friendsButton.setToolTipText("Xem bạn bè của tài khoản đang chọn");
         friendsButton.addActionListener(e -> showSelectedUserFriends());
 
         searchField.getDocument().addDocumentListener(new DocumentListener() {
@@ -147,8 +172,10 @@ public class UserPanel extends JPanel {
         panel.add(refreshButton);
         panel.add(addButton);
         panel.add(editButton);
-        panel.add(lockButton);
         panel.add(deleteButton);
+        panel.add(lockButton);
+        panel.add(passwordButton);
+        panel.add(resetPasswordButton);
         panel.add(historyButton);
         panel.add(friendsButton);
 
@@ -175,7 +202,14 @@ public class UserPanel extends JPanel {
         JLabel title = new JLabel("Tài khoản người dùng");
         title.setFont(new Font("Arial", Font.BOLD, 18));
         title.setForeground(TEXT_COLOR);
-        panel.add(title, BorderLayout.NORTH);
+        JPanel tableHeading = new JPanel(new BorderLayout(0, 5));
+        tableHeading.setOpaque(false);
+        tableHeading.add(title, BorderLayout.NORTH);
+        JLabel sortHint = new JLabel("Bấm ID, Họ và tên hoặc Ngày tạo để sắp xếp.");
+        sortHint.setFont(new Font("Arial", Font.PLAIN, 12));
+        sortHint.setForeground(Color.GRAY);
+        tableHeading.add(sortHint, BorderLayout.SOUTH);
+        panel.add(tableHeading, BorderLayout.NORTH);
 
         String[] columns = {
                 "ID",
@@ -185,7 +219,8 @@ public class UserPanel extends JPanel {
                 "Email",
                 "Giới tính",
                 "Ngày sinh",
-                "Trạng thái"
+                "Trạng thái",
+                "Ngày tạo"
         };
 
         tableModel = new DefaultTableModel(columns, 0) {
@@ -196,11 +231,29 @@ public class UserPanel extends JPanel {
 
             @Override
             public Class<?> getColumnClass(int columnIndex) {
-                return columnIndex == 0 ? Long.class : String.class;
+                return switch (columnIndex) {
+                    case 0 -> Long.class;
+                    case 8 -> Instant.class;
+                    default -> String.class;
+                };
             }
         };
 
-        userTable = new JTable(tableModel);
+        userTable = new JTable(tableModel) {
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                // Không ép các cột nhỏ hơn độ rộng tối thiểu khi cửa sổ hẹp.
+                if (getParent() instanceof JViewport viewport) {
+                    int minimumWidth = 0;
+                    for (int i = 0; i < getColumnCount(); i++) {
+                        minimumWidth += getColumnModel().getColumn(i).getMinWidth();
+                    }
+                    return getAutoResizeMode() != AUTO_RESIZE_OFF
+                            && viewport.getExtentSize().width >= minimumWidth;
+                }
+                return super.getScrollableTracksViewportWidth();
+            }
+        };
         userTable.setFillsViewportHeight(true);
         userTable.setRowHeight(40);
         userTable.setFont(new Font("Arial", Font.PLAIN, 13));
@@ -208,13 +261,74 @@ public class UserPanel extends JPanel {
         userTable.getTableHeader().setBackground(new Color(240, 243, 248));
         userTable.setSelectionBackground(new Color(225, 235, 250));
         userTable.setShowVerticalLines(false);
-        userTable.setAutoCreateRowSorter(true);
+        userTable.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
+        configureUserTableColumns();
+
+        TableRowSorter<DefaultTableModel> sorter = new TableRowSorter<>(tableModel);
+        Collator nameCollator = Collator.getInstance(Locale.forLanguageTag("vi-VN"));
+        sorter.setComparator(2, (Object a, Object b) -> {
+            int byGivenName = nameCollator.compare(givenName((String) a), givenName((String) b));
+            return byGivenName != 0 ? byGivenName : nameCollator.compare((String) a, (String) b);
+        });
+        userTable.setRowSorter(sorter);
+        // Mặc định hiển thị ID tăng dần; vẫn có thể bấm tiêu đề để đổi cách sắp xếp.
+        userTable.getRowSorter().setSortKeys(
+                List.of(new RowSorter.SortKey(0, SortOrder.ASCENDING))
+        );
 
         JScrollPane scrollPane = new JScrollPane(userTable);
         scrollPane.setBorder(BorderFactory.createEmptyBorder());
 
         panel.add(scrollPane, BorderLayout.CENTER);
         return panel;
+    }
+
+    // Độ rộng ưu tiên theo nội dung; các cột văn bản dài có thể giãn theo cửa sổ.
+    private void configureUserTableColumns() {
+        setColumnWidths(0, 52, 64, 76);                    // ID
+        setColumnWidths(1, 110, 165, 250);                 // Tên đăng nhập
+        setColumnWidths(2, 132, 220, Integer.MAX_VALUE);   // Họ và tên
+        setColumnWidths(3, 100, 220, Integer.MAX_VALUE);   // Địa chỉ
+        setColumnWidths(4, 150, 255, Integer.MAX_VALUE);   // Email
+        setColumnWidths(5, 64, 85, 100);                   // Giới tính
+        setColumnWidths(6, 96, 112, 132);                  // Ngày sinh
+        setColumnWidths(7, 120, 140, 180);                 // Trạng thái
+        setColumnWidths(8, 132, 160, 190);                 // Ngày tạo
+
+        // Giữ ID ở kiểu Long để sort theo số, chỉ đổi cách hiển thị sang căn trái.
+        DefaultTableCellRenderer leftRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(
+                    JTable table, Object value, boolean isSelected,
+                    boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(
+                        table, value, isSelected, hasFocus, row, column);
+                setHorizontalAlignment(SwingConstants.LEFT);
+                if (value instanceof Instant instant) {
+                    setText(CREATED_AT_FORMAT.format(instant));
+                }
+                setBorder(BorderFactory.createCompoundBorder(
+                        getBorder(), BorderFactory.createEmptyBorder(0, 9, 0, 9)));
+                return this;
+            }
+        };
+        userTable.setDefaultRenderer(Long.class, leftRenderer);
+        userTable.setDefaultRenderer(String.class, leftRenderer);
+        userTable.setDefaultRenderer(Instant.class, leftRenderer);
+    }
+
+    // Tên gọi tiếng Việt là từ cuối của họ tên, giống cách sắp xếp trong UserDAO.
+    private static String givenName(String fullName) {
+        String normalized = fullName.trim();
+        return normalized.substring(normalized.lastIndexOf(' ') + 1);
+    }
+
+    private void setColumnWidths(int index, int min, int preferred, int max) {
+        TableColumn column = userTable.getColumnModel().getColumn(index);
+        column.setMinWidth(min);
+        column.setMaxWidth(max);
+        column.setPreferredWidth(preferred);
+        column.setWidth(preferred);
     }
 
     /**
@@ -452,6 +566,163 @@ public class UserPanel extends JPanel {
         }
         int modelRow = userTable.convertRowIndexToModel(viewRow);
         return ((Number) tableModel.getValueAt(modelRow, 0)).longValue();
+    }
+
+    // Admin không biết mật khẩu cũ, nên không thể re-encrypt PrivateKey hiện có.
+    private static final String E2EE_PASSWORD_WARNING =
+            "Nếu tài khoản dùng E2EE, đặt lại mật khẩu có thể làm mất khả năng đọc "
+            + "tin nhắn nhóm cũ đã mã hóa bằng khóa cũ.";
+
+    private void showUpdatePasswordDialog() {
+        Long userId = getSelectedUserId();
+        if (userId == null) return;
+        int modelRow = userTable.convertRowIndexToModel(userTable.getSelectedRow());
+        String username = String.valueOf(tableModel.getValueAt(modelRow, 1));
+
+        JPasswordField newPasswordField = new JPasswordField(22);
+        JPasswordField confirmPasswordField = new JPasswordField(22);
+        JPanel fields = new JPanel(new GridBagLayout());
+        GridBagConstraints gbc = new GridBagConstraints();
+        gbc.insets = new Insets(6, 6, 6, 6);
+        gbc.anchor = GridBagConstraints.WEST;
+        gbc.fill = GridBagConstraints.HORIZONTAL;
+        addFormRow(fields, gbc, 0, "Mật khẩu mới", newPasswordField);
+        addFormRow(fields, gbc, 1, "Nhập lại mật khẩu", confirmPasswordField);
+
+        JPanel form = new JPanel(new BorderLayout(0, 10));
+        form.add(new JLabel("Tài khoản: " + username + " (ID " + userId + ")"),
+                BorderLayout.NORTH);
+        form.add(fields, BorderLayout.CENTER);
+        JTextArea warning = new JTextArea(
+                "Mật khẩu mới ít nhất 8 ký tự. Mật khẩu cũ sẽ không còn hợp lệ.\n"
+                        + E2EE_PASSWORD_WARNING);
+        warning.setEditable(false);
+        warning.setLineWrap(true);
+        warning.setWrapStyleWord(true);
+        warning.setOpaque(false);
+        warning.setColumns(36);
+        warning.setRows(5);
+        warning.setForeground(new Color(160, 85, 40));
+        form.add(warning, BorderLayout.SOUTH);
+
+        while (true) {
+            int result = JOptionPane.showConfirmDialog(this, form,
+                    "Cập nhật mật khẩu", JOptionPane.OK_CANCEL_OPTION,
+                    JOptionPane.WARNING_MESSAGE);
+            char[] password = newPasswordField.getPassword();
+            char[] confirmation = confirmPasswordField.getPassword();
+            newPasswordField.setText("");
+            confirmPasswordField.setText("");
+            String newPassword = null;
+            try {
+                if (result != JOptionPane.OK_OPTION) return;
+                if (password.length < 8 || new String(password).isBlank()) {
+                    JOptionPane.showMessageDialog(this,
+                            "Mật khẩu mới phải có ít nhất 8 ký tự và không được để trống.",
+                            "Mật khẩu không hợp lệ", JOptionPane.WARNING_MESSAGE);
+                    continue;
+                }
+                if (!Arrays.equals(password, confirmation)) {
+                    JOptionPane.showMessageDialog(this,
+                            "Hai mật khẩu không khớp.", "Xác nhận mật khẩu",
+                            JOptionPane.WARNING_MESSAGE);
+                    continue;
+                }
+                newPassword = new String(password);
+            } finally {
+                Arrays.fill(password, '\0');
+                Arrays.fill(confirmation, '\0');
+            }
+
+            String passwordToSave = newPassword;
+            runPasswordOperation("Đang cập nhật mật khẩu...", () -> {
+                if (!userDAO.updatePassword(userId, passwordToSave)) {
+                    throw new IllegalArgumentException(
+                            "Tài khoản không tồn tại hoặc đã bị xóa.");
+                }
+                return "Đã cập nhật mật khẩu cho @" + username + ".";
+            });
+            return;
+        }
+    }
+
+    private void showResetPasswordDialog() {
+        Long userId = getSelectedUserId();
+        if (userId == null) return;
+        int modelRow = userTable.convertRowIndexToModel(userTable.getSelectedRow());
+        String username = String.valueOf(tableModel.getValueAt(modelRow, 1));
+        String email = String.valueOf(tableModel.getValueAt(modelRow, 4)).trim();
+        if (email.isBlank()) {
+            JOptionPane.showMessageDialog(this,
+                    "Tài khoản chưa có email nhận mật khẩu mới.",
+                    "Thiếu email", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+
+        int result = JOptionPane.showConfirmDialog(this,
+                "Khởi tạo lại mật khẩu cho @" + username + " (ID " + userId + ")?\n\n"
+                        + "Một mật khẩu ngẫu nhiên mới sẽ được gửi đến: " + email + "\n"
+                        + "Mật khẩu cũ sẽ không còn hợp lệ.\n\n"
+                        + E2EE_PASSWORD_WARNING,
+                "Xác nhận khởi tạo lại mật khẩu", JOptionPane.YES_NO_OPTION,
+                JOptionPane.WARNING_MESSAGE);
+        if (result != JOptionPane.YES_OPTION) return;
+
+        runPasswordOperation("Đang khởi tạo mật khẩu và gửi email...", () -> {
+            String recipient = userDAO.resetPasswordAndSendEmail(userId, email);
+            return "Đã khởi tạo mật khẩu và gửi yêu cầu chuyển thư đến: " + recipient
+                    + "\nVui lòng kiểm tra hộp thư đến hoặc Spam.";
+        });
+    }
+
+    // Hộp thoại modal tránh thao tác lặp trong lúc SwingWorker chạy JDBC/SMTP,
+    // nhưng không thực thi kết nối trên EDT.
+    private void runPasswordOperation(String progressText, Callable<String> operation) {
+        JDialog progress = new JDialog(SwingUtilities.getWindowAncestor(this),
+                "Đang xử lý", Dialog.ModalityType.APPLICATION_MODAL);
+        progress.setDefaultCloseOperation(WindowConstants.DO_NOTHING_ON_CLOSE);
+        JPanel body = new JPanel(new BorderLayout(0, 12));
+        body.setBorder(BorderFactory.createEmptyBorder(22, 24, 22, 24));
+        body.add(new JLabel(progressText), BorderLayout.NORTH);
+        JProgressBar bar = new JProgressBar();
+        bar.setIndeterminate(true);
+        body.add(bar, BorderLayout.CENTER);
+        progress.setContentPane(body);
+        progress.pack();
+        progress.setLocationRelativeTo(this);
+
+        SwingWorker<String, Void> worker = new SwingWorker<>() {
+            @Override
+            protected String doInBackground() throws Exception {
+                return operation.call();
+            }
+
+            @Override
+            protected void done() {
+                progress.dispose();
+                try {
+                    JOptionPane.showMessageDialog(UserPanel.this,
+                            get(), "Thành công", JOptionPane.INFORMATION_MESSAGE);
+                    loadUsers();
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                    JOptionPane.showMessageDialog(UserPanel.this,
+                            "Không xác nhận được kết quả. Kiểm tra database trước khi thử lại.",
+                            "Lỗi xử lý", JOptionPane.ERROR_MESSAGE);
+                } catch (ExecutionException ex) {
+                    Throwable cause = ex.getCause();
+                    String error = cause instanceof MessagingException
+                            ? "Không gửi được email. Thao tác đổi mật khẩu đã được rollback. "
+                                + "Kiểm tra địa chỉ email và cấu hình SMTP."
+                            : cause.getMessage();
+                    JOptionPane.showMessageDialog(UserPanel.this,
+                            "Không thể hoàn tất thao tác.\n\n" + error,
+                            "Lỗi mật khẩu", JOptionPane.ERROR_MESSAGE);
+                }
+            }
+        };
+        worker.execute();
+        progress.setVisible(true);
     }
 
     private void showSelectedUserLoginHistory() {
@@ -717,7 +988,8 @@ public class UserPanel extends JPanel {
                         user.getDateOfBirth() == null
                                 ? ""
                                 : user.getDateOfBirth().format(DATE_FORMAT),
-                        user.isLocked() ? "Đã khóa" : "Đang hoạt động"
+                        user.isLocked() ? "Đã khóa" : "Đang hoạt động",
+                        user.getCreatedAt()
                 });
             }
 
