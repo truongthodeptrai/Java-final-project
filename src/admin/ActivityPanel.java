@@ -84,9 +84,7 @@ public class ActivityPanel extends JPanel {
 
     private JPanel createToolbar() {
 
-        JPanel toolbar = new JPanel(new FlowLayout(
-                FlowLayout.LEFT, 10, 10
-        ));
+        JPanel toolbar = new JPanel(new WrapToolbarLayout(10, 10));
 
         toolbar.setBackground(Color.WHITE);
         toolbar.setBorder(
