@@ -8,6 +8,9 @@ import javax.swing.table.DefaultTableModel;
 import java.awt.*;
 import java.sql.*;
 import java.text.SimpleDateFormat;
+import java.text.ParseException;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.Calendar;
 import java.util.Date;
 
@@ -89,7 +92,7 @@ public class NewUserPanel extends JPanel {
     private JPanel createToolbar() {
 
         JPanel panel = new JPanel(
-                new FlowLayout(FlowLayout.LEFT, 12, 10)
+                new WrapToolbarLayout(12, 10)
         );
 
         panel.setBackground(Color.WHITE);
@@ -103,8 +106,8 @@ public class NewUserPanel extends JPanel {
                 )
         );
 
-        fromDate = createDateSpinner();
-        toDate = createDateSpinner();
+        fromDate = createDateSpinner(LocalDate.now().minusDays(30));
+        toDate = createDateSpinner(LocalDate.now());
 
         searchField = new JTextField(15);
 
@@ -113,13 +116,14 @@ public class NewUserPanel extends JPanel {
         );
 
         searchField.setToolTipText(
-                "Tìm theo tên đăng nhập hoặc họ và tên"
+                "Tìm theo tên đăng nhập, họ và tên hoặc email"
         );
 
         sortFilter = new JComboBox<>(
                 new String[]{
                         "Tên",
-                        "Ngày đăng ký"
+                        "Ngày đăng ký",
+                        "Email"
                 }
         );
 
@@ -145,6 +149,7 @@ public class NewUserPanel extends JPanel {
         panel.add(new JLabel("Đến ngày:"));
         panel.add(toDate);
 
+        panel.add(new JLabel("Tên / email:"));
         panel.add(searchField);
 
         panel.add(new JLabel("Sắp xếp theo:"));
@@ -156,11 +161,11 @@ public class NewUserPanel extends JPanel {
         return panel;
     }
 
-    private JSpinner createDateSpinner() {
+    private JSpinner createDateSpinner(LocalDate date) {
 
         JSpinner spinner = new JSpinner(
                 new SpinnerDateModel(
-                        new Date(),
+                        Date.from(date.atStartOfDay(ZoneId.systemDefault()).toInstant()),
                         null,
                         null,
                         Calendar.DAY_OF_MONTH
@@ -255,17 +260,20 @@ public class NewUserPanel extends JPanel {
 
     private void loadUsers() {
 
-        Date start = (Date) fromDate.getValue();
-        Date end = (Date) toDate.getValue();
+        try {
+            fromDate.commitEdit();
+            toDate.commitEdit();
+        } catch (ParseException ex) {
+            JOptionPane.showMessageDialog(this, "Ngày không hợp lệ. Hãy nhập dd/MM/yyyy.",
+                    "Khoảng thời gian không hợp lệ", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
 
-        Calendar calendar = Calendar.getInstance();
+        ZoneId zone = ZoneId.systemDefault();
+        LocalDate start = ((Date) fromDate.getValue()).toInstant().atZone(zone).toLocalDate();
+        LocalDate end = ((Date) toDate.getValue()).toInstant().atZone(zone).toLocalDate();
 
-        calendar.setTime(end);
-        calendar.add(Calendar.DAY_OF_MONTH, 1);
-
-        Date endExclusive = calendar.getTime();
-
-        if (start.after(end)) {
+        if (start.isAfter(end)) {
 
             JOptionPane.showMessageDialog(
                     this,
@@ -286,6 +294,8 @@ public class NewUserPanel extends JPanel {
 
         if ("Tên".equals(sortOption)) {
             orderBy = "LOWER(full_name) ASC, username ASC";
+        } else if ("Email".equals(sortOption)) {
+            orderBy = "LOWER(email) ASC, user_id ASC";
         } else {
             orderBy = "created_at DESC, user_id DESC";
         }
@@ -293,7 +303,7 @@ public class NewUserPanel extends JPanel {
         String sql =
                 "SELECT user_id, username, full_name, email, created_at " +
                 "FROM fn_new_users(?, ?) " +
-                "WHERE username ILIKE ? OR full_name ILIKE ? " +
+                "WHERE (username ILIKE ? OR full_name ILIKE ? OR email ILIKE ?) " +
                 "ORDER BY " + orderBy;
 
         model.setRowCount(0);
@@ -306,18 +316,19 @@ public class NewUserPanel extends JPanel {
 
             ps.setTimestamp(
                     1,
-                    new Timestamp(start.getTime())
+                    Timestamp.from(start.atStartOfDay(zone).toInstant())
             );
 
             ps.setTimestamp(
                     2,
-                    new Timestamp(endExclusive.getTime())
+                    Timestamp.from(end.plusDays(1).atStartOfDay(zone).toInstant())
             );
 
             String searchPattern = "%" + keyword + "%";
 
             ps.setString(3, searchPattern);
             ps.setString(4, searchPattern);
+            ps.setString(5, searchPattern);
 
             try (ResultSet rs = ps.executeQuery()) {
 
