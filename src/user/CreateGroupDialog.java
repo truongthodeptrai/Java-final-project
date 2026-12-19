@@ -278,8 +278,13 @@ public class CreateGroupDialog extends JDialog {
             }
         }
 
-        JScrollPane scrollPane = new JScrollPane(membersListPanel);
+        // Bọc danh sách ở BorderLayout.NORTH trong panel Scrollable khớp chiều rộng viewport
+        // để khi chỉ có 1 (hoặc ít) thành viên, item luôn dồn lên trên và không bị kéo giãn dọc
+        JPanel membersListWrapper = new ScrollableListWrapper(membersListPanel);
+        JScrollPane scrollPane = new JScrollPane(membersListWrapper);
         scrollPane.setBorder(BorderFactory.createLineBorder(UserUITheme.COLOR_BORDER));
+        scrollPane.getViewport().setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
+        scrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         scrollPane.setPreferredSize(new Dimension(460, 175));
         scrollPane.setMaximumSize(new Dimension(Integer.MAX_VALUE, 175));
         scrollPane.setAlignmentX(Component.LEFT_ALIGNMENT);
@@ -616,16 +621,55 @@ public class CreateGroupDialog extends JDialog {
     public ChatDataModels.Conversation getCreatedConversation() { return createdConversation; }
 
     /**
-     * Dòng hiển thị bạn bè với Checkbox + Avatar + Tên
+     * Wrapper đặt danh sách thành viên ở BorderLayout.NORTH và bám chiều rộng viewport,
+     * tránh tình trạng ít phần tử bị kéo giãn chiều cao lấp đầy JScrollPane.
+     */
+    private static class ScrollableListWrapper extends JPanel implements Scrollable {
+        ScrollableListWrapper(JComponent content) {
+            super(new BorderLayout());
+            setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
+            add(content, BorderLayout.NORTH);
+        }
+
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 12;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return Math.max(12, visibleRect.height - 12);
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return false;
+        }
+    }
+
+    /**
+     * Dòng hiển thị bạn bè với Checkbox + Avatar + Tên (chiều cao cố định, căn thẳng hàng ngang)
      */
     private class FriendCheckItem extends JPanel {
+        private static final int ROW_HEIGHT = 44;
         private final String friendName;
         private final JCheckBox checkBox;
 
         public FriendCheckItem(String friendName) {
             this.friendName = friendName;
-            setLayout(new BorderLayout(8, 0));
+            setLayout(new BoxLayout(this, BoxLayout.X_AXIS));
             setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
+            setAlignmentX(Component.LEFT_ALIGNMENT);
             setBorder(new CompoundBorder(
                     BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(245, 247, 250)),
                     new EmptyBorder(6, 10, 6, 10)
@@ -634,21 +678,22 @@ public class CreateGroupDialog extends JDialog {
             checkBox = new JCheckBox();
             checkBox.setOpaque(false);
             checkBox.setFocusPainted(false);
+            checkBox.setAlignmentY(Component.CENTER_ALIGNMENT);
             checkBox.addActionListener(e -> updateCount());
-            add(checkBox, BorderLayout.WEST);
-
-            JPanel info = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
-            info.setOpaque(false);
+            add(checkBox);
+            add(Box.createHorizontalStrut(8));
 
             AvatarComponent avt = new AvatarComponent(friendName, 28, false, null);
-            info.add(avt);
+            avt.setAlignmentY(Component.CENTER_ALIGNMENT);
+            add(avt);
+            add(Box.createHorizontalStrut(10));
 
             JLabel lbl = new JLabel(friendName);
             lbl.setFont(UserUITheme.FONT_BODY);
             lbl.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
-            info.add(lbl);
-
-            add(info, BorderLayout.CENTER);
+            lbl.setAlignmentY(Component.CENTER_ALIGNMENT);
+            add(lbl);
+            add(Box.createHorizontalGlue());
 
             setCursor(new Cursor(Cursor.HAND_CURSOR));
             addMouseListener(new java.awt.event.MouseAdapter() {
@@ -658,6 +703,23 @@ public class CreateGroupDialog extends JDialog {
                     updateCount();
                 }
             });
+        }
+
+        @Override
+        public Dimension getPreferredSize() {
+            Dimension pref = super.getPreferredSize();
+            return new Dimension(pref.width, Math.max(ROW_HEIGHT, pref.height));
+        }
+
+        @Override
+        public Dimension getMinimumSize() {
+            return new Dimension(0, ROW_HEIGHT);
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            Dimension pref = getPreferredSize();
+            return new Dimension(Integer.MAX_VALUE, pref.height);
         }
 
         public boolean isSelected() { return checkBox.isSelected(); }

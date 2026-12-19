@@ -53,6 +53,7 @@ public class RequestsTabPanel extends JPanel {
 
         JPanel titleRow = new JPanel(new BorderLayout());
         titleRow.setOpaque(false);
+        titleRow.setAlignmentX(Component.LEFT_ALIGNMENT);
 
         lblCount = new JLabel("Lời mời kết bạn chờ duyệt (0)");
         lblCount.setFont(UserUITheme.FONT_BODY_BOLD);
@@ -63,6 +64,7 @@ public class RequestsTabPanel extends JPanel {
 
         txtFilterRequests = UserUITheme.createTextField(FILTER_PLACEHOLDER);
         txtFilterRequests.setMaximumSize(new Dimension(Integer.MAX_VALUE, 34));
+        txtFilterRequests.setAlignmentX(Component.LEFT_ALIGNMENT);
         txtFilterRequests.getDocument().addDocumentListener(new DocumentListener() {
             @Override
             public void insertUpdate(DocumentEvent e) { filter(txtFilterRequests.getText()); }
@@ -75,15 +77,17 @@ public class RequestsTabPanel extends JPanel {
 
         add(subHeader, BorderLayout.NORTH);
 
-        // List container
+        // List container bọc trong wrapper Scrollable (bám sát chiều rộng viewport & dồn lên trên)
         listContainer = new JPanel();
         listContainer.setLayout(new BoxLayout(listContainer, BoxLayout.Y_AXIS));
         listContainer.setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
 
         renderList();
 
-        JScrollPane scrollPane = new JScrollPane(listContainer);
+        JPanel listWrapper = new ScrollableListWrapper(listContainer);
+        JScrollPane scrollPane = new JScrollPane(listWrapper);
         scrollPane.setBorder(null);
+        scrollPane.getViewport().setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
         scrollPane.getVerticalScrollBar().setUnitIncrement(14);
         scrollPane.setHorizontalScrollBarPolicy(ScrollPaneConstants.HORIZONTAL_SCROLLBAR_NEVER);
         add(scrollPane, BorderLayout.CENTER);
@@ -348,6 +352,82 @@ public class RequestsTabPanel extends JPanel {
     }
 
     /**
+     * Wrapper đặt danh sách lời mời ở BorderLayout.NORTH và luôn khớp chiều rộng viewport
+     * để nội dung card tự động xuống dòng theo chiều rộng sidebar, không bị tràn hoặc cắt chữ.
+     */
+    private static class ScrollableListWrapper extends JPanel implements Scrollable {
+        ScrollableListWrapper(JComponent content) {
+            super(new BorderLayout());
+            setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
+            add(content, BorderLayout.NORTH);
+        }
+
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 14;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return Math.max(14, visibleRect.height - 14);
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            return false;
+        }
+    }
+
+    /**
+     * JTextArea tự động wrap text và cập nhật lại chiều cao card khi chiều rộng thay đổi.
+     */
+    private static class WrappingNoteArea extends JTextArea {
+        private int lastWidth = -1;
+
+        WrappingNoteArea(String text) {
+            super(text);
+            setFont(UserUITheme.FONT_SMALL);
+            setForeground(new Color(80, 95, 115));
+            setOpaque(false);
+            setEditable(false);
+            setFocusable(false);
+            setLineWrap(true);
+            setWrapStyleWord(true);
+            setBorder(null);
+            setColumns(1);
+            setSize(new Dimension(200, Short.MAX_VALUE));
+        }
+
+        @Override
+        public void setBounds(int x, int y, int width, int height) {
+            super.setBounds(x, y, width, height);
+            if (width > 0 && width != lastWidth) {
+                lastWidth = width;
+                Container parent = getParent();
+                if (parent != null) {
+                    SwingUtilities.invokeLater(() -> {
+                        revalidate();
+                        Container grand = parent.getParent();
+                        if (grand != null) {
+                            grand.revalidate();
+                        }
+                    });
+                }
+            }
+        }
+    }
+
+    /**
      * Từng dòng yêu cầu kết bạn
      */
     private class RequestItemPanel extends JPanel {
@@ -358,53 +438,70 @@ public class RequestsTabPanel extends JPanel {
             setLayout(new BorderLayout(10, 0));
             setOpaque(true);
             setBackground(UserUITheme.COLOR_CARD_BACKGROUND);
-            setMaximumSize(new Dimension(Integer.MAX_VALUE, 118));
+            setAlignmentX(Component.LEFT_ALIGNMENT);
             setBorder(new CompoundBorder(
                     BorderFactory.createMatteBorder(0, 0, 1, 0, new Color(240, 243, 248)),
-                    new EmptyBorder(12, 14, 12, 14)
+                    new EmptyBorder(10, 12, 10, 12)
             ));
 
-            // Left: Avatar
-            AvatarComponent avt = new AvatarComponent(req.getFullName(), 44, req.getAvatarColor(), false, null);
-            add(avt, BorderLayout.WEST);
+            // Left: Avatar căn thẳng mép trên
+            JPanel avatarWrapper = new JPanel(new BorderLayout());
+            avatarWrapper.setOpaque(false);
+            avatarWrapper.setBorder(new EmptyBorder(2, 0, 0, 0));
+            AvatarComponent avt = new AvatarComponent(req.getFullName(), 42, req.getAvatarColor(), false, null);
+            avatarWrapper.add(avt, BorderLayout.NORTH);
+            add(avatarWrapper, BorderLayout.WEST);
 
-            // Center: Thông tin & Lời nhắn
-            JPanel centerBox = new JPanel();
-            centerBox.setLayout(new BoxLayout(centerBox, BoxLayout.Y_AXIS));
+            // Center: Thông tin & Lời nhắn dùng GridBagLayout để căn lề trái tuyệt đối, không dư khoảng trống dọc
+            JPanel centerBox = new JPanel(new GridBagLayout());
             centerBox.setOpaque(false);
 
-            JPanel nameRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+            GridBagConstraints gbc = new GridBagConstraints();
+            gbc.gridx = 0;
+            gbc.weightx = 1.0;
+            gbc.fill = GridBagConstraints.HORIZONTAL;
+            gbc.anchor = GridBagConstraints.NORTHWEST;
+
+            // Hàng 1: Tên người gửi (trái) + Thời gian (phải)
+            JPanel nameRow = new JPanel(new BorderLayout(6, 0));
             nameRow.setOpaque(false);
-            nameRow.setAlignmentX(Component.LEFT_ALIGNMENT);
+
             JLabel lblName = new JLabel(req.getFullName());
             lblName.setFont(UserUITheme.FONT_BODY_BOLD);
             lblName.setForeground(UserUITheme.COLOR_TEXT_PRIMARY);
+            nameRow.add(lblName, BorderLayout.CENTER);
 
-            JLabel lblTime = new JLabel("• " + req.getTimeAgo());
+            String timeAgo = req.getTimeAgo() != null ? req.getTimeAgo() : "";
+            JLabel lblTime = new JLabel(timeAgo);
             lblTime.setFont(UserUITheme.FONT_TIMESTAMP);
             lblTime.setForeground(UserUITheme.COLOR_TEXT_MUTED);
-            nameRow.add(lblName);
-            nameRow.add(lblTime);
+            nameRow.add(lblTime, BorderLayout.EAST);
 
+            gbc.gridy = 0;
+            gbc.insets = new Insets(0, 0, 2, 0);
+            centerBox.add(nameRow, gbc);
+
+            // Hàng 2: @username
             JLabel lblUser = new JLabel("@" + req.getUsername());
             lblUser.setFont(UserUITheme.FONT_SMALL);
             lblUser.setForeground(UserUITheme.COLOR_TEXT_SECONDARY);
-            lblUser.setAlignmentX(Component.LEFT_ALIGNMENT);
+            gbc.gridy = 1;
+            gbc.insets = new Insets(0, 0, 4, 0);
+            centerBox.add(lblUser, gbc);
 
-            JLabel lblNote = new JLabel(req.getNote() != null ? req.getNote() : "Muốn kết bạn với bạn");
-            lblNote.setFont(UserUITheme.FONT_SMALL);
-            lblNote.setForeground(new Color(80, 95, 115));
-            lblNote.setBorder(new EmptyBorder(4, 0, 6, 0));
-            lblNote.setAlignmentX(Component.LEFT_ALIGNMENT);
+            // Hàng 3: Lời nhắn kết bạn (tự động xuống dòng theo chiều rộng sidebar)
+            String noteText = (req.getNote() != null && !req.getNote().trim().isEmpty())
+                    ? req.getNote().trim()
+                    : "Muốn kết bạn với bạn";
+            WrappingNoteArea txtNote = new WrappingNoteArea(noteText);
+            gbc.gridy = 2;
+            gbc.insets = new Insets(0, 0, 8, 0);
+            centerBox.add(txtNote, gbc);
 
-            centerBox.add(nameRow);
-            centerBox.add(lblUser);
-            centerBox.add(lblNote);
-
-            // Hàng 2 nút: Đồng ý & Từ chối
-            JPanel btnRow = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
+            // Hàng 4: 2 nút Đồng ý & Từ chối căn thẳng lề trái với phần nội dung phía trên
+            JPanel btnRow = new JPanel();
+            btnRow.setLayout(new BoxLayout(btnRow, BoxLayout.X_AXIS));
             btnRow.setOpaque(false);
-            btnRow.setAlignmentX(Component.LEFT_ALIGNMENT);
 
             JButton btnAccept = new JButton("Đồng ý");
             btnAccept.setFont(UserUITheme.FONT_SMALL_BOLD);
@@ -428,10 +525,21 @@ public class RequestsTabPanel extends JPanel {
             btnDecline.addActionListener(e -> handleReject(req, btnAccept, btnDecline));
 
             btnRow.add(btnAccept);
+            btnRow.add(Box.createHorizontalStrut(8));
             btnRow.add(btnDecline);
-            centerBox.add(btnRow);
+            btnRow.add(Box.createHorizontalGlue());
+
+            gbc.gridy = 3;
+            gbc.insets = new Insets(0, 0, 0, 0);
+            centerBox.add(btnRow, gbc);
 
             add(centerBox, BorderLayout.CENTER);
+        }
+
+        @Override
+        public Dimension getMaximumSize() {
+            Dimension pref = getPreferredSize();
+            return new Dimension(Integer.MAX_VALUE, pref.height);
         }
     }
 }

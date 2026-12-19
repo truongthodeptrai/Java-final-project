@@ -25,6 +25,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
@@ -134,10 +135,10 @@ public class ChatAreaPanel extends JPanel {
         add(topContainer, BorderLayout.NORTH);
 
         // 2. VÙNG LỊCH SỬ TIN NHẮN (JSCROLLPANE)
-        messagesPanel = new JPanel();
+        messagesPanel = new ScrollableMessagesPanel();
         messagesPanel.setLayout(new BoxLayout(messagesPanel, BoxLayout.Y_AXIS));
         messagesPanel.setBackground(UserUITheme.COLOR_BACKGROUND);
-        messagesPanel.setBorder(new EmptyBorder(12, 16, 12, 16));
+        messagesPanel.setBorder(new EmptyBorder(8, 12, 8, 12));
 
         messagesScrollPane = new JScrollPane(messagesPanel);
         messagesScrollPane.setBorder(null);
@@ -370,13 +371,24 @@ public class ChatAreaPanel extends JPanel {
         }
 
         String lastDateLabel = null;
+        ChatDataModels.ChatMessage prevMsg = null;
         for (ChatDataModels.ChatMessage msg : currentConversation.getMessages()) {
             String dateLabel = MessageDAO.formatDateDivider(msg.getSentAt());
             if (!dateLabel.equals(lastDateLabel)) {
+                boolean isFirstDivider = (lastDateLabel == null);
                 lastDateLabel = dateLabel;
-                JPanel dateDivider = new JPanel(new FlowLayout(FlowLayout.CENTER));
+                prevMsg = null;
+
+                JPanel dateDivider = new JPanel(new FlowLayout(FlowLayout.CENTER, 0, 0)) {
+                    @Override
+                    public Dimension getMaximumSize() {
+                        Dimension pref = getPreferredSize();
+                        return new Dimension(Integer.MAX_VALUE, pref.height);
+                    }
+                };
                 dateDivider.setOpaque(false);
-                dateDivider.setBorder(new EmptyBorder(6, 0, 10, 0));
+                dateDivider.setAlignmentX(Component.LEFT_ALIGNMENT);
+                dateDivider.setBorder(new EmptyBorder(isFirstDivider ? 2 : 8, 0, 6, 0));
 
                 JLabel lblDate = new JLabel("— " + dateLabel + " —");
                 lblDate.setFont(UserUITheme.FONT_TIMESTAMP);
@@ -385,10 +397,20 @@ public class ChatAreaPanel extends JPanel {
                 messagesPanel.add(dateDivider);
             }
 
+            if (prevMsg != null) {
+                boolean sameSender = (prevMsg.isSelf() == msg.isSelf())
+                        && (msg.isSelf() || Objects.equals(prevMsg.getSenderName(), msg.getSenderName()));
+                messagesPanel.add(Box.createVerticalStrut(sameSender ? 1 : 4));
+            }
+
             ChatMessageBubble bubble = createBubble(msg);
             bubbleList.add(bubble);
             messagesPanel.add(bubble);
+            prevMsg = msg;
         }
+
+        // Hút toàn bộ khoảng trống dọc thừa xuống dưới cùng để các tin nhắn xếp sát nhau gọn gàng
+        messagesPanel.add(Box.createVerticalGlue());
 
         messagesPanel.revalidate();
         messagesPanel.repaint();
@@ -1318,5 +1340,37 @@ public class ChatAreaPanel extends JPanel {
 
     public ChatInputArea getInputArea() {
         return inputArea;
+    }
+
+    /**
+     * Panel danh sách tin nhắn tự khớp chiều rộng viewport và chỉ giãn chiều cao khi ít tin nhắn
+     * để trạng thái trống căn giữa còn danh sách tin nhắn (có VerticalGlue ở cuối) xếp sát lên trên.
+     */
+    private static class ScrollableMessagesPanel extends JPanel implements Scrollable {
+        @Override
+        public Dimension getPreferredScrollableViewportSize() {
+            return getPreferredSize();
+        }
+
+        @Override
+        public int getScrollableUnitIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return 16;
+        }
+
+        @Override
+        public int getScrollableBlockIncrement(Rectangle visibleRect, int orientation, int direction) {
+            return Math.max(16, visibleRect.height - 16);
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportWidth() {
+            return true;
+        }
+
+        @Override
+        public boolean getScrollableTracksViewportHeight() {
+            Container parent = getParent();
+            return parent instanceof JViewport && getPreferredSize().height < parent.getHeight();
+        }
     }
 }

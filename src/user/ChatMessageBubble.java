@@ -45,7 +45,8 @@ public class ChatMessageBubble extends JPanel {
 
         setLayout(new BorderLayout());
         setOpaque(false);
-        setBorder(new EmptyBorder(3, 12, 3, 12));
+        setAlignmentX(Component.LEFT_ALIGNMENT);
+        setBorder(new EmptyBorder(2, 10, 2, 10));
 
         boolean isSelf = message.isSelf();
         // Màu sắc bubble hiện đại
@@ -69,7 +70,7 @@ public class ChatMessageBubble extends JPanel {
         // 2. Khung bong bóng bo góc 14px mềm mại
         bubblePanel = new UserUITheme.RoundedPanel(14, defaultBg, defaultBorder);
         bubblePanel.setLayout(new BoxLayout(bubblePanel, BoxLayout.Y_AXIS));
-        bubblePanel.setBorder(new EmptyBorder(6, 12, 6, 12));
+        bubblePanel.setBorder(new EmptyBorder(6, 11, 5, 11));
 
         // Tên người gửi ở đầu bong bóng (dành cho tin nhận)
         if (!isSelf && message.getSenderName() != null && !message.getSenderName().trim().isEmpty()) {
@@ -374,6 +375,12 @@ public class ChatMessageBubble extends JPanel {
                 .replace('đ', 'd')
                 .replace('Đ', 'D');
         return decomposed.toLowerCase(Locale.ROOT);
+    }
+
+    @Override
+    public Dimension getMaximumSize() {
+        Dimension pref = getPreferredSize();
+        return new Dimension(Integer.MAX_VALUE, pref.height);
     }
 
     public ChatDataModels.ChatMessage getMessage() {
