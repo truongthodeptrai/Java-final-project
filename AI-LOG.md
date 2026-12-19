@@ -132,13 +132,6 @@
 
 ---
 
-### 09/12/2026 - Viết báo cáo chi tiết dự án `report.md`
-- **Công cụ:** Antigravity - Gemini Neon
-- **Prompt:** Viết cho tôi báo cáo chi tiết rõ ràng của dự án này theo mẫu, chia theo từng mục rõ ràng, dễ thấy. Viết vào file report.md
-- **AI trả lời và kết quả thực tế:** Đọc trực tiếp toàn bộ mã nguồn thực tế, thư viện `lib/` và schema `script/chat_app.sql`; tạo file `report.md` đầy đủ 9 mục chuẩn theo `Final Project.pdf` gồm thông tin nhóm, công việc từng thành viên, bảng đóng góp, kỹ thuật nổi bật, sơ đồ kiến trúc & luồng xử lý, thiết kế 13 bảng CSDL và hướng dẫn sử dụng kèm 19 hình ảnh phân hệ User.
-
----
-
 ### 18/12/2026 - Kiểm tra mức độ hoàn thành tổng thể dự án sau khi ghép Pha 2
 - **Công cụ:** Antigravity - Gemini Neon
 - **Prompt:** Kiểm tra dự án Java của nhóm tôi hoàn thành chưa
@@ -148,9 +141,70 @@
 
 ## Phần 2: Nhật ký sử dụng AI — Thôi Đặng Trường Thọ (MSSV: 23127487)
 
-> *(Phần dưới đây để Thôi Đặng Trường Thọ điền tiếp theo cùng định dạng)*
+- **Công cụ sử dụng:** ChatGPT (OpenAI), GPT-6.2, nền tảng web chatgpt.com.
+- **Thời gian:** Trong giai đoạn hoàn thiện phân hệ Admin và tích hợp dự án, tháng 12/2026. Các ngày bên dưới được đối chiếu với lịch sử trao đổi và commit Git; giờ ghi trong mục commit là giờ Việt Nam (UTC+7), không phải giờ truy cập AI. Giờ gửi từng prompt cần đối chiếu thêm trong lịch sử chat vì không lưu đầy đủ.
+- **Minh chứng:** Lịch sử trò chuyện với ChatGPT, ảnh chụp giao diện Admin/User, kết quả truy vấn PostgreSQL và lịch sử commit. Các prompt bên dưới được diễn đạt lại theo dạng yêu cầu công việc, tóm tắt nội dung đã trao đổi và không phải trích dẫn nguyên văn.
 
-### dd/mm/2026 - [Tên công việc]
-- **Công cụ:** [Tên công cụ AI sử dụng]
-- **Prompt:** [Nội dung câu prompt đã sử dụng]
-- **AI trả lời và kết quả thực tế:** [Tóm tắt câu trả lời của AI và kết quả thực tế đã đạt được]
+### 16–18/12/2026 - Hoàn thiện các chức năng của phân hệ Admin
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Hoàn thiện các chức năng của phân hệ Admin theo đề bài, kết nối với PostgreSQL và xây dựng biểu đồ thống kê người đăng ký, người hoạt động theo tháng và năm. Bổ sung Dashboard và chức năng đăng nhập dành cho quản trị viên.
+- **AI trả lời và kết quả thực tế:** AI hỗ trợ triển khai và chỉnh sửa các panel Java Swing, câu truy vấn và cách gọi các hàm thống kê SQL như `fn_new_users_by_month`, `fn_active_users_by_month` và `fn_dashboard_stats`. Các chức năng được tổ chức theo từng trang quản trị và lấy dữ liệu từ DB thay vì dùng dữ liệu cố định.
+- **Phần tự thực hiện/kiểm tra:** Tôi tích hợp mã vào project, chạy từng giao diện và đối chiếu với các yêu cầu của đề bài. Các chức năng được commit theo từng trang; mốc commit hoàn thiện biểu đồ hoạt động, Dashboard và đăng nhập Admin là 18/12/2026 lúc 10:28.
+
+---
+
+### 18/12/2026 - Điều chỉnh bố cục, chức năng quản lý người dùng và các tab Admin
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Điều chỉnh giao diện quản lý người dùng: thay icon tài khoản Admin, sắp xếp danh sách theo ID tăng dần và điều chỉnh độ rộng các cột. Sắp xếp lại các tab quản trị theo danh sách yêu cầu trong đề bài, loại bỏ hoặc chuyển những thao tác nằm không đúng vị trí.
+- **AI trả lời và kết quả thực tế:** AI đề xuất bố cục thanh điều hướng, chỉnh icon tài khoản Admin, bố trí lại các nút thao tác và điều chỉnh `UserPanel.java`, `MainFrame.java`, `Sidebar.java` cùng các panel liên quan. Các chức năng được sắp xếp lại theo nhóm yêu cầu trong đề bài để dễ tìm và dễ thao tác. AI hỗ trợ viết mã phần giao diện và sắp xếp/lọc dữ liệu.
+- **Phần tự thực hiện/kiểm tra:** Tôi chạy ChatAdmin, chụp ảnh các trang đang sử dụng, kiểm tra những tính năng nằm sai vị trí và yêu cầu chỉnh lại theo mong muốn. Sau khi kiểm tra, tôi commit các thay đổi giao diện theo từng chức năng (18/12/2026, khoảng 21:04–21:06).
+
+---
+
+### 18/12/2026 - Cập nhật mật khẩu, khởi tạo lại mật khẩu và tìm hiểu E2EE
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Bổ sung chức năng cập nhật mật khẩu và khởi tạo lại mật khẩu trong trang quản lý người dùng. Khi khởi tạo lại, tạo mật khẩu ngẫu nhiên và gửi về email của người dùng. Giải thích khái niệm E2EE và ảnh hưởng của việc đổi hoặc đặt lại mật khẩu đối với các khóa mã hóa.
+- **AI trả lời và kết quả thực tế:** AI hỗ trợ thêm hai thao tác mật khẩu trong `UserPanel.java`, xử lý nghiệp vụ trong `UserDAO.java` và sử dụng các lớp tiện ích mật khẩu/email có sẵn. Khi gặp lỗi biên dịch không tìm thấy hàm `resetPasswordAndSendEmail(Long, String)`, tôi gửi lỗi cho AI để hỗ trợ tìm nguyên nhân và bổ sung phương thức tương ứng. AI cũng giải thích mã hóa đầu cuối, việc khóa riêng liên quan đến mật khẩu và sự khác nhau giữa đổi mật khẩu khi còn biết mật khẩu cũ với việc đặt lại mật khẩu.
+- **Phần tự thực hiện/kiểm tra:** Tôi kiểm tra lỗi biên dịch và các nút chức năng trên giao diện, tìm hiểu lại E2EE trước khi sử dụng. Phần giải thích này hỗ trợ hiểu mã nguồn; không xem đó là bằng chứng đã kiểm thử đầy đủ SMTP hoặc mọi trường hợp khôi phục khóa E2EE.
+
+---
+
+### 19/12/2026 - Đồng bộ giao diện bảng và thứ tự sắp xếp ở Admin
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Đồng bộ giao diện bảng ở các trang Admin. Thu gọn cột ID, căn trái dữ liệu trong cột, phân bổ độ rộng phù hợp với nội dung ở từng bảng. Đặt thứ tự sắp xếp mặc định theo ID tăng dần cho danh sách nhóm trò chuyện và báo cáo spam.
+- **AI trả lời và kết quả thực tế:** AI hỗ trợ tạo phần định dạng bảng dùng chung `AdminTableStyle.java`, thu gọn cột ID, căn trái dữ liệu, phân bổ độ rộng cho cột tên và email; chỉnh mặc định ID tăng dần ở nhóm trò chuyện và báo cáo spam. Các thay đổi giúp bảng ở những trang Admin nhất quán hơn.
+- **Phần tự thực hiện/kiểm tra:** Tôi mở các tab và hộp thoại danh sách bạn bè, so sánh giao diện trước và sau, kiểm tra thứ tự ID. Những phần chưa hợp lý được phản hồi bằng ảnh chụp màn hình. Mốc commit: 19/12/2026 lúc 10:15, 10:26 và 10:27.
+
+---
+
+### 19/12/2026 - Bổ sung dữ liệu mẫu và kiểm tra thống kê PostgreSQL
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Bổ sung dữ liệu mẫu phục vụ kiểm thử thống kê với 14 người dùng đăng ký trong năm 2025 và 2026, quan hệ bạn bè, nhóm chat, lịch sử đăng nhập, hoạt động, tin nhắn và báo cáo spam. Cung cấp truy vấn PostgreSQL để đối chiếu kết quả thống kê trên giao diện Admin.
+- **AI trả lời và kết quả thực tế:** AI hỗ trợ bổ sung dữ liệu mẫu gồm 14 user đăng ký trong năm 2025–2026, 3 nhóm chat, các quan hệ bạn bè nhiều tầng, lịch sử đăng nhập, hoạt động, tin nhắn và báo cáo spam. AI viết các câu lệnh SQL để kiểm tra số lượng đăng ký và hoạt động theo tháng, giúp đối chiếu số liệu ở Admin.
+- **Phần tự thực hiện/kiểm tra:** Tôi import dữ liệu vào PostgreSQL trên máy, chạy trực tiếp truy vấn kết hợp `fn_new_users_by_month` và `fn_active_users_by_month` cho hai năm. Kết quả trả về 24 dòng, tôi đối chiếu với biểu đồ và xác nhận số liệu khớp. Mốc commit dữ liệu mẫu là 19/12/2026 lúc 10:28.
+
+---
+
+### 19/12/2026 - Kiểm thử liên thông Admin và User
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Hướng dẫn kiểm thử liên thông giữa Admin và User theo từng bước, bao gồm đăng ký, đăng nhập, kết bạn, nhắn tin cá nhân và nhóm, báo cáo spam, khóa và mở khóa tài khoản. Cung cấp các câu lệnh SQL để kiểm tra dữ liệu phát sinh và đối chiếu với giao diện Admin.
+- **AI trả lời và kết quả thực tế:** AI đề xuất các bước kiểm tra đăng ký tài khoản, kết bạn, nhắn tin cá nhân, tạo nhóm, báo cáo spam và thao tác khóa tài khoản trên Admin. AI cũng cung cấp các câu lệnh SQL để đối chiếu dữ liệu phát sinh trong quá trình kiểm thử.
+- **Phần tự thực hiện/kiểm tra:** Tôi trực tiếp mở các cửa sổ Admin và User, đăng ký tài khoản thử, kết bạn và nhắn tin qua lại. Tôi tạo nhóm `INTEGRATION-GROUP`, gửi báo cáo spam, bấm Làm mới trên Admin để xem các thay đổi. Sau khi khóa tài khoản `ccdemo_01`, tôi thử đăng nhập lại và thấy thông báo tài khoản bị khóa. Kết quả PostgreSQL có bản ghi `is_success = false` và `failure_reason = 'account_locked'` lúc 15:19 ngày 19/12/2026. Các ảnh giao diện và kết quả truy vấn đã được gửi trong cuộc trò chuyện. Nhóm tích hợp được tạo ở chế độ không mã hóa trong lần thử này, nên kết quả không đại diện cho kiểm thử E2EE.
+
+---
+
+### 19/12/2026 - Sửa bố cục giao diện User và xử lý cảnh báo Java
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Chỉnh lại khoảng cách giữa các bong bóng tin nhắn và bố cục danh sách thành viên nhóm. Đặt checkbox, avatar và thông tin tài khoản trên cùng một dòng. Sau khi xem lại giao diện, giữ cách hiển thị tin nhắn từ trên xuống. Giải thích lỗi không tìm thấy lớp AdminTableStyle và cảnh báo trường userId chưa được sử dụng.
+- **AI trả lời và kết quả thực tế:** AI hỗ trợ chỉnh bố cục tại `ChatAreaPanel.java`, `ChatMessageBubble.java`, `CreateGroupDialog.java` và các lớp giao diện liên quan. Sau khi trao đổi, tôi chọn giữ tin nhắn xuất hiện từ trên xuống và giảm khoảng cách giữa các bong bóng tin nhắn; checkbox chọn thành viên được đặt chung dòng với thông tin tài khoản. AI cũng giải thích lỗi không tìm thấy `AdminTableStyle` và cảnh báo trường `ActivityUser.userId` chưa được sử dụng.
+- **Phần tự thực hiện/kiểm tra:** Tôi lựa chọn cách hiển thị cuối cùng, chạy các lệnh kiểm tra và xem lại giao diện trên máy. Nội dung trợ giúp ở đây chủ yếu là sửa bố cục và giải thích lỗi, còn quyết định giữ kiểu hiển thị từ trên xuống là của tôi.
+
+---
+
+### 19/12/2026 - Đóng gói bản release và kiểm thử trên database mới
+- **Công cụ:** ChatGPT - GPT-6.2.
+- **Prompt:** Đóng gói lại thư mục release gồm ba file JAR chạy độc lập, nhúng thư viện cần thiết và chuẩn bị file cấu hình kết nối. Hướng dẫn kiểm thử bản release tại đường dẫn khác, sử dụng database PostgreSQL mới để kiểm tra ứng dụng chạy được mà không cần IDE hoặc mã nguồn.
+- **AI trả lời và kết quả thực tế:** AI hỗ trợ đóng gói ba file JAR chạy độc lập (`admin.jar`, `user.jar`, `server.jar`) có các thư viện cần thiết, chuẩn bị SQL và cấu hình mẫu trong `release/`. AI hướng dẫn sao chép thư mục này sang đường dẫn khác, tạo DB mới, đổi thông tin kết nối và chạy bằng `java -jar` mà không cần mở IDE.
+- **Phần tự thực hiện/kiểm tra:** Tôi chạy thử release trên máy Linux với một database mới, kiểm tra khả năng khởi chạy các phân hệ và xác nhận đã hoàn thành việc kiểm thử ở môi trường riêng. Tôi cũng kiểm tra phần cấu hình để người khác có thể nhập thông tin PostgreSQL của họ.
+
+---
