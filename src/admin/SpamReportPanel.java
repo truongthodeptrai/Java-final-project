@@ -6,7 +6,9 @@ import common.DBConnection;
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumn;
 import java.awt.*;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -91,6 +93,7 @@ public class SpamReportPanel extends JPanel {
         );
 
         String[] sortOptions = {
+            "ID tăng dần",
             "Thời gian báo cáo",
             "Tên đăng nhập"
         };
@@ -151,16 +154,7 @@ public class SpamReportPanel extends JPanel {
             }
         };
 
-        reportTable = new JTable(tableModel) {
-            @Override
-            public String getToolTipText(java.awt.event.MouseEvent event) {
-                int row = rowAtPoint(event.getPoint());
-                int column = columnAtPoint(event.getPoint());
-                if (row < 0 || column < 0) return null;
-                Object value = getValueAt(row, column);
-                return value == null ? null : value.toString();
-            }
-        };
+        reportTable = createResponsiveTable(tableModel);
         reportTable.setRowHeight(40);
 
         reportTable.setFont(
@@ -182,21 +176,7 @@ public class SpamReportPanel extends JPanel {
         reportTable.setShowVerticalLines(false);
         reportTable.setFillsViewportHeight(true);
 
-        // Ẩn hai cột ID nội bộ
-        reportTable.removeColumn(
-            reportTable.getColumnModel().getColumn(0)
-        );
-
-        reportTable.removeColumn(
-            reportTable.getColumnModel().getColumn(0)
-        );
-
-        // Email dài hơn tên tài khoản; cho phép cuộn ngang tại màn hình nhỏ.
-        int[] widths = {165, 145, 180, 150, 100, 195, 195};
-        reportTable.setAutoResizeMode(JTable.AUTO_RESIZE_OFF);
-        for (int i = 0; i < widths.length; i++) {
-            reportTable.getColumnModel().getColumn(i).setPreferredWidth(widths[i]);
-        }
+        configureReportTableColumns(reportTable);
 
         JScrollPane scrollPane =
             new JScrollPane(reportTable);
@@ -278,6 +258,74 @@ public class SpamReportPanel extends JPanel {
         loadReports();
     }
 
+    private static JTable createResponsiveTable(DefaultTableModel model) {
+        return new JTable(model) {
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                if (getParent() instanceof JViewport viewport) {
+                    int minimumWidth = 0;
+                    for (int i = 0; i < getColumnCount(); i++) {
+                        minimumWidth += getColumnModel().getColumn(i).getMinWidth();
+                    }
+                    return getAutoResizeMode() != AUTO_RESIZE_OFF
+                            && viewport.getExtentSize().width >= minimumWidth;
+                }
+                return super.getScrollableTracksViewportWidth();
+            }
+
+            @Override
+            public String getToolTipText(java.awt.event.MouseEvent event) {
+                int row = rowAtPoint(event.getPoint());
+                int column = columnAtPoint(event.getPoint());
+                if (row < 0 || column < 0) return null;
+                Object value = getValueAt(row, column);
+                return value == null ? null : value.toString();
+            }
+        };
+    }
+
+    private static void configureReportTableColumns(JTable table) {
+        // Giữ ID báo cáo ở cột đầu; chỉ ẩn User ID dùng để khóa tài khoản.
+        table.removeColumn(table.getColumnModel().getColumn(1));
+
+        // Ưu tiên nội dung dài; các cột ngắn không chiếm nhiều không gian.
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
+        setColumnWidths(table, 0, 52, 64, 76);                    // ID
+        setColumnWidths(table, 1, 152, 180, 240);                 // Người dùng bị báo cáo
+        setColumnWidths(table, 2, 110, 145, 200);                 // Người báo cáo
+        setColumnWidths(table, 3, 140, 250, Integer.MAX_VALUE);   // Lý do
+        setColumnWidths(table, 4, 154, 180, 210);                 // Thời gian báo cáo
+        setColumnWidths(table, 5, 100, 118, 145);                 // Trạng thái
+        setColumnWidths(table, 6, 168, 245, Integer.MAX_VALUE);   // Email người bị báo cáo
+        setColumnWidths(table, 7, 145, 230, Integer.MAX_VALUE);   // Email người báo cáo
+
+        DefaultTableCellRenderer leftRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(
+                    JTable table, Object value, boolean isSelected,
+                    boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(
+                        table, value, isSelected, hasFocus, row, column);
+                setHorizontalAlignment(SwingConstants.LEFT);
+                setBorder(BorderFactory.createCompoundBorder(
+                        getBorder(), BorderFactory.createEmptyBorder(0, 8, 0, 8)));
+                return this;
+            }
+        };
+        for (int i = 0; i < table.getColumnCount(); i++) {
+            table.getColumnModel().getColumn(i).setCellRenderer(leftRenderer);
+        }
+    }
+
+    private static void setColumnWidths(
+            JTable table, int index, int min, int preferred, int max) {
+        TableColumn column = table.getColumnModel().getColumn(index);
+        column.setMinWidth(min);
+        column.setMaxWidth(max);
+        column.setPreferredWidth(preferred);
+        column.setWidth(preferred);
+    }
+
     private JPanel createHeading() {
 
         JPanel panel = new JPanel();
@@ -334,15 +382,7 @@ public class SpamReportPanel extends JPanel {
                 " AND v.created_at >= NOW() - INTERVAL '30 days'";
         }
 
-        String orderBy;
-
-        if ("Tên đăng nhập".equals(sortFilter.getSelectedItem())) {
-            orderBy =
-                "lower(v.reported_username) ASC, v.created_at DESC, v.id DESC";
-        } else {
-            orderBy =
-                "v.created_at DESC, v.id DESC";
-        }
+        String orderBy = reportOrderBy(sortFilter.getSelectedItem());
 
         String sql =
             "SELECT v.id, v.created_at, v.reason, v.status, " +
@@ -413,6 +453,17 @@ public class SpamReportPanel extends JPanel {
                 JOptionPane.ERROR_MESSAGE
             );
         }
+    }
+
+    private static String reportOrderBy(Object selectedSort) {
+        if ("Tên đăng nhập".equals(selectedSort)) {
+            return "lower(v.reported_username) ASC, v.created_at DESC, v.id DESC";
+        }
+        if ("Thời gian báo cáo".equals(selectedSort)) {
+            return "v.created_at DESC, v.id DESC";
+        }
+        // Mặc định sắp xếp theo ID của báo cáo, không thay đổi ID trong database.
+        return "v.id ASC";
     }
 
     private String formatStatus(String status) {
