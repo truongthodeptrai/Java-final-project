@@ -2,26 +2,32 @@
 > **Môn học:** Lập trình ứng dụng Java  
 > **Khoa:** Công nghệ Thông tin - BM. Công nghệ Phần mềm  
 > **Trường:** Đại học Khoa học Tự nhiên, ĐHQG-HCM  
-> **Giai đoạn:** Phiên bản 1 (20% - Thiết kế Giao diện & Cơ sở dữ liệu)
+> **Giai đoạn:** Phiên bản hoàn thiện – tích hợp Admin, User, Server và PostgreSQL
 
 ---
 
-## 📖 1. Giới thiệu Đồ án
+## 1. Giới thiệu Đồ án
 Dự án **ChatConnect** là hệ thống ứng dụng trò chuyện trực tuyến (Chat Desktop Application) được xây dựng bằng ngôn ngữ **Java** và thư viện đồ họa **Java Swing / AWT** theo phong cách giao diện hiện đại (Modern Flat & Rounded UI), tối ưu trải nghiệm người dùng và đáp ứng chuẩn kiến trúc phần mềm.
 
-Hệ thống được thiết kế hoàn chỉnh gồm **2 phân hệ độc lập**:
-1. **Phân hệ dành cho Người quản trị (Admin Subsystem)**
-2. **Phân hệ dành cho Người sử dụng (User Subsystem)**
+Hệ thống gồm hai phân hệ giao diện và một máy chủ xử lý kết nối thời gian thực:
+1. **ChatAdmin:** quản lý người dùng, nhóm chat, báo cáo và thống kê.
+2. **ChatConnect User:** đăng nhập, kết bạn, nhắn tin cá nhân và nhóm.
+3. **Socket Server:** xử lý kết nối TCP và trao đổi sự kiện giữa các User.
+
+Cả Admin, User và Server dùng chung cơ sở dữ liệu PostgreSQL. Ứng dụng có thể chạy độc lập từ thư mục `release/` bằng lệnh `java -jar`, không cần IDE. Xem [mục 5 – Hướng dẫn chạy bản release](#5-hướng-dẫn-chạy-bản-release).
 
 ---
 
-## 🌟 2. Danh sách Chức năng chi tiết (Theo Đề bài)
+## 2. Danh sách Chức năng chi tiết (Theo Đề bài)
 
-### 🔹 A. Phân hệ dành cho Người quản trị (Admin)
+### A. Phân hệ dành cho Người quản trị (Admin)
+
+- **Dashboard:** tổng số người dùng, hoạt động hôm nay, nhóm trò chuyện, báo cáo spam chờ xử lý và lượt đăng nhập thành công gần đây. Chỉ tài khoản có quyền Admin và đang hoạt động mới được đăng nhập.
+
 1. **Quản lý danh sách người dùng:**
    - Xem thông tin đầy đủ: Tên đăng nhập, họ tên, địa chỉ, ngày sinh, giới tính, email.
    - Lọc danh sách theo tên / tên đăng nhập / trạng thái tài khoản.
-   - Sắp xếp danh sách theo họ tên hoặc ngày tạo tài khoản.
+   - Sắp xếp mặc định theo ID tăng dần; có thể sắp xếp theo họ tên hoặc ngày tạo tài khoản.
    - Thao tác: Thêm người dùng mới, cập nhật thông tin, xóa người dùng.
    - Khóa / mở khóa tài khoản người dùng.
    - Cập nhật / reset mật khẩu cho người dùng.
@@ -30,16 +36,16 @@ Hệ thống được thiết kế hoàn chỉnh gồm **2 phân hệ độc l�
 2. **Xem danh sách đăng nhập theo thời gian:**
    - Hiển thị danh sách lịch sử đăng nhập theo trình tự thời gian (thời gian, username, họ tên).
 3. **Quản lý danh sách nhóm chat:**
-   - Sắp xếp theo tên nhóm hoặc ngày tạo nhóm; lọc nhóm chat theo tên.
+   - Sắp xếp mặc định theo ID tăng dần; hỗ trợ sắp xếp theo tên hoặc ngày tạo và lọc theo tên nhóm.
    - Xem danh sách thành viên chi tiết của từng nhóm chat.
    - Xem danh sách quản trị viên (Admin) của nhóm chat.
 4. **Quản lý danh sách báo cáo spam / vi phạm:**
-   - Sắp xếp báo cáo theo thời gian hoặc tên đăng nhập bị báo cáo.
-   - Lọc báo cáo theo khoảng thời gian hoặc theo tên đăng nhập.
+   - Sắp xếp mặc định theo ID tăng dần; hỗ trợ sắp xếp theo thời gian hoặc tên đăng nhập bị báo cáo.
+   - Lọc báo cáo theo khoảng thời gian, tên đăng nhập hoặc email.
    - Thực hiện khóa tài khoản người dùng vi phạm trực tiếp từ báo cáo.
 5. **Danh sách người dùng đăng ký mới:**
    - Chọn khoảng thời gian (Từ ngày - Đến ngày) để hiển thị danh sách người dùng đăng ký mới.
-   - Sắp xếp và lọc theo tên / ngày tạo.
+   - Sắp xếp theo tên / ngày tạo / email; lọc theo tên hoặc email.
 6. **Biểu đồ thống kê người dùng đăng ký mới:**
    - Chọn năm thống kê, vẽ biểu đồ dạng cột (Bar Chart) với trục hoành là tháng (1 - 12) và trục tung là số lượng người đăng ký mới.
 7. **Thống kê người dùng và số lượng bạn bè:**
@@ -53,7 +59,7 @@ Hệ thống được thiết kế hoàn chỉnh gồm **2 phân hệ độc l�
 
 ---
 
-### 🔹 B. Phân hệ dành cho Người sử dụng (User)
+### B. Phân hệ dành cho Người sử dụng (User)
 1. **Đăng ký tài khoản (`RegisterDialog`):**
    - Đầy đủ thông tin: Tên đăng nhập, Mật khẩu, Xác nhận mật khẩu, Họ và tên, Email, Ngày sinh (ComboBox Ngày/Tháng/Năm), Giới tính (Nam/Nữ/Khác), Địa chỉ.
 2. **Cập nhật thông tin tài khoản (`ProfileDialog`):**
@@ -80,167 +86,275 @@ Hệ thống được thiết kế hoàn chỉnh gồm **2 phân hệ độc l�
     - Kích hoạt khi có người nhắn tin làm phiền.
     - Chọn 5 phân loại lý do (Spam, Lừa đảo, Quấy rối, Đồi trụy, Khác), nhập mô tả chi tiết, tùy chọn đính kèm bằng chứng tin nhắn và tùy chọn chặn người dùng.
 11. **Khung trò chuyện (`ChatAreaPanel`, `ChatMessageBubble`, `ChatSearchBar`, `GlobalSearchDialog`, `LlmAssistDialog`):**
-    - Xem lịch sử tin nhắn dạng bong bóng hiện đại, phân biệt tin gửi/nhận rõ ràng.
+    - Xem lịch sử tin nhắn dạng bong bóng, tin gửi căn phải và tin nhận căn trái. Tin nhắn xếp từ trên xuống, khoảng cách giữa các tin được thu gọn; hỗ trợ nhắn tin thời gian thực qua TCP Socket.
     - Xóa toàn bộ lịch sử trò chuyện (nút "Xóa chat" kèm xác nhận).
     - Xóa một hoặc vài dòng tin nhắn (chuột phải > "Xóa tin nhắn này" hoặc "Chọn & Xóa nhiều tin nhắn" với danh sách CheckBox).
     - Tìm kiếm chuỗi trong chat 1 người (`ChatSearchBar`, `Ctrl+F`), phím Lên/Xuống duyệt qua các kết quả khớp, tự động highlight viền cam và cuộn tới vị trí tin nhắn.
     - Tìm kiếm tin nhắn toàn cục trên tất cả cuộc trò chuyện (`GlobalSearchDialog`, `Ctrl+Shift+F`), hiển thị ngữ cảnh tin nhắn, nhấp vào để chuyển thẳng đến đoạn chat.
     - Tích hợp Trợ lý AI (`LlmAssistDialog`): Gợi ý phản hồi nhanh theo tình huống và Viết lại/Tinh chỉnh phong cách tin nhắn (Lịch sự, Thân thiện, Ngắn gọn,...).
 12. **Nhóm chat (`CreateGroupDialog`, `GroupManagementDialog`, `AddGroupMemberDialog`):**
-    - Tạo nhóm chat: Đặt tên nhóm, chọn danh sách bạn bè tham gia (bắt buộc tối thiểu 1 người).
+    - Tạo nhóm chat: đặt tên nhóm, chọn ít nhất một thành viên khác; checkbox, avatar và tên tài khoản được căn trên cùng một hàng.
     - Đổi tên nhóm chat có lưu và phát thông báo hệ thống.
     - Thêm thành viên mới vào nhóm chat.
     - Gán quyền Admin / Hạ quyền thành viên.
     - Xóa thành viên khỏi nhóm: Chỉ Admin nhóm mới có quyền xóa (nút xóa bị vô hiệu hóa kèm tooltip đối với Member thường).
     - Trò chuyện nhóm có hiển thị tên người gửi trong bong bóng chat.
-    - Tính năng **Mã hóa nhóm (End-to-End Encryption - E2EE)** tham khảo Facebook Messenger, hiển thị huy hiệu ổ khóa xanh bảo mật.
+    - Hỗ trợ **mã hóa đầu cuối nhóm chat (E2EE)** với AES-GCM và RSA, hiển thị trạng thái mã hóa trong hội thoại.
 
 ---
 
-## 📁 3. Cấu trúc thư mục dự án
+## 3. Công nghệ và cấu trúc dự án
+
+| Thành phần | Công nghệ |
+| --- | --- |
+| Giao diện | Java Swing / AWT |
+| Cơ sở dữ liệu | PostgreSQL, JDBC |
+| Kết nối thời gian thực | TCP Socket, Gson (JSON) |
+| Bảo mật mật khẩu | PBKDF2 với HMAC-SHA256 |
+| Mã hóa nhóm | RSA, AES-GCM |
+| Gửi email | Jakarta Mail, SMTP |
+| Trợ lý AI | LLM API qua HTTP |
+| Đóng gói | Executable Fat JAR |
 
 ```text
 Java-final-project/
-├── .gitignore               # Cấu hình loại trừ file nhị phân (bin/, out/, *.class)
-├── README.md                # Tài liệu mô tả đồ án và hướng dẫn chạy
-├── script/                  # Thư mục chứa script tạo Cơ sở dữ liệu (Database)
-│   └── chat_app.sql         # Script SQL tạo bảng và nạp dữ liệu mẫu
-├── screenshots/             # 18 hình ảnh chụp giao diện thực tế phục vụ Báo cáo
-│   ├── login_frame.png
-│   ├── register_dialog.png
-│   ├── forgot_password_dialog.png
-│   ├── profile_dialog.png
-│   ├── change_password_dialog.png
-│   ├── user_mainframe_chats.png
-│   ├── user_mainframe_friends.png
-│   ├── user_mainframe_online.png
-│   ├── user_mainframe_requests.png
-│   ├── user_mainframe_search.png
-│   ├── chat_search_active.png
-│   ├── global_search_dialog.png
-│   ├── llm_assist_quick_tab.png
-│   ├── llm_assist_rewrite_tab.png
-│   ├── create_group_dialog.png
-│   ├── group_management_dialog.png
-│   ├── add_group_member_dialog.png
-│   └── spam_report_dialog.png
-├── bin/                     # Thư mục chứa file bytecode (.class) sau khi biên dịch
-└── src/                     # Thư mục mã nguồn chính (Source code)
-    ├── admin/               # Mã nguồn Phân hệ Quản trị viên (Admin)
-    │   ├── ActivityChartPanel.java
-    │   ├── ActivityPanel.java
-    │   ├── DashboardPanel.java
-    │   ├── FriendStatisticsPanel.java
-    │   ├── GroupPanel.java
-    │   ├── LoginHistoryPanel.java
-    │   ├── Main.java         # Điểm khởi chạy Admin
-    │   ├── MainFrame.java
-    │   ├── NewUserPanel.java
-    │   ├── RegistrationChartPanel.java
-    │   ├── Sidebar.java
-    │   ├── SpamReportPanel.java
-    │   └── UserPanel.java
-    └── user/                # Mã nguồn Phân hệ Người sử dụng (User)
-        ├── AddGroupMemberDialog.java
-        ├── AvatarComponent.java
-        ├── ChangePasswordDialog.java
-        ├── ChatAreaPanel.java
-        ├── ChatDataModels.java
-        ├── ChatDetailsPanel.java
-        ├── ChatHeaderPanel.java
-        ├── ChatIcons.java
-        ├── ChatInputArea.java
-        ├── ChatMessageBubble.java
-        ├── ChatSearchBar.java
-        ├── ChatsTabPanel.java
-        ├── CreateGroupDialog.java
-        ├── ForgotPasswordDialog.java
-        ├── FriendsTabPanel.java
-        ├── GlobalSearchDialog.java
-        ├── GroupManagementDialog.java
-        ├── LlmAssistDialog.java
-        ├── LoginFrame.java       # Điểm khởi chạy Màn hình Đăng nhập
-        ├── OnlineTabPanel.java
-        ├── ProfileDialog.java
-        ├── RegisterDialog.java
-        ├── RequestsTabPanel.java
-        ├── SearchTabPanel.java
-        ├── SpamReportDialog.java
-        ├── TestScreens.java      # Bộ kiểm thử tự động chụp màn hình
-        ├── UserMainFrame.java    # Điểm khởi chạy Giao diện Chat 3 cột
-        ├── UserSidebar.java
-        └── UserUITheme.java
+├── README.md
+├── AI-LOG.md
+├── .gitignore
+├── config.properties.example         # Cấu hình mẫu (không chứa thông tin cá nhân)
+├── config.properties                 # Cấu hình cục bộ (tạo khi chạy từ source)
+├── lib/                              # Các thư viện JAR
+├── script/
+│   ├── chat_app.sql                  # Schema, hàm thống kê và dữ liệu mẫu
+│   ├── admin.sql                     # Các câu lệnh SQL quản trị
+│   └── database_migration.sql         # Cập nhật schema database
+├── src/
+│   ├── admin/
+│   │   ├── Main.java                 # Điểm khởi chạy ChatAdmin
+│   │   └── dao/
+│   ├── user/
+│   │   ├── LoginFrame.java           # Điểm khởi chạy ChatConnect
+│   │   ├── dao/
+│   │   └── service/
+│   ├── server/
+│   │   └── ChatServer.java           # Điểm khởi chạy Socket Server
+│   └── common/                       # Cấu hình, JDBC, email, mã hóa, LLM...
+├── out/                              # Bytecode sau khi biên dịch (được tạo khi build source)
+└── release/                          # Bản chạy độc lập
+    ├── admin.jar
+    ├── user.jar
+    ├── server.jar
+    ├── config.properties
+    └── chat_app.sql
 ```
 
----
+## 4. Yêu cầu môi trường
 
-## 🛠️ 4. Hướng dẫn Biên dịch từ Terminal (Compile)
+- Java 17 trở lên (khuyến nghị Java 21). Cần **JDK đầy đủ** nếu muốn biên dịch hoặc build lại.
+- PostgreSQL 13 trở lên, hỗ trợ ICU và hai extension `unaccent`, `pg_trgm`.
+- Có môi trường desktop để mở cửa sổ Java Swing.
+- Lệnh `psql` có trong PATH (hoặc mở terminal của PostgreSQL / chỉ định đường dẫn cài đặt).
+- Internet và thông tin SMTP/LLM hợp lệ nếu sử dụng tính năng gửi email hoặc trợ lý AI.
 
-Dự án sử dụng Java thuần (Java SE 17+ hoặc Java 21+), không phụ thuộc bất kỳ thư viện bên ngoài nào.
-
-Mở Terminal (Command Prompt hoặc PowerShell trên Windows, hoặc Terminal trên macOS/Linux) tại thư mục `Java-final-project`:
+Kiểm tra trên Linux hoặc Windows:
 
 ```bash
-cd "D:\Work\Project\Lập trình ứng dụng Java\Java-final-project"
-
-# Tạo thư mục bin nếu chưa có
-mkdir bin
-
-# Biên dịch toàn bộ 2 phân hệ Admin và User với mã hóa UTF-8
-javac -encoding UTF-8 -d bin src/admin/*.java src/user/*.java
+java -version
+psql --version
 ```
 
-*(Trên Windows Command Prompt `cmd`, bạn có thể dùng dấu `\` thay cho `/`: `javac -encoding UTF-8 -d bin src\admin\*.java src\user\*.java`).*
+Nếu biên dịch từ mã nguồn, kiểm tra thêm `javac -version`.
 
----
+## 5. Hướng dẫn chạy bản release
 
-## 🚀 5. Hướng dẫn Khởi chạy từ Terminal (Run)
+### 5.1. Bước 1 — Tải project
 
-Sau khi biên dịch xong, chạy các lệnh sau từ Terminal tại thư mục `Java-final-project`:
+Mở Terminal (Linux/macOS) hoặc PowerShell (Windows):
 
-### 🔹 1. Chạy Phân hệ Quản trị viên (Admin)
 ```bash
-java -Dfile.encoding=UTF-8 -cp bin admin.Main
+git clone https://github.com/truongthodeptrai/Java-final-project.git
+cd Java-final-project/release
 ```
-> Lệnh này sẽ mở cửa sổ làm việc **Admin Dashboard** với thanh Sidebar chuyển đổi giữa các chức năng: Quản lý người dùng, Xem lịch sử đăng nhập, Quản lý nhóm chat, Báo cáo spam, và Biểu đồ thống kê.
 
----
+Kiểm tra thư mục hiện tại có đủ `server.jar`, `admin.jar`, `user.jar` và `chat_app.sql`. Không cần IDE để chạy các file JAR.
 
-### 🔹 2. Chạy Phân hệ Người dùng (User)
+### 5.2. Bước 2 — Tạo database
 
-#### Cách A: Bắt đầu từ Màn hình Đăng nhập (`LoginFrame`)
+Khởi động PostgreSQL. Chạy lệnh sau trên Linux, macOS hoặc Windows:
+
 ```bash
-java -Dfile.encoding=UTF-8 -cp bin user.LoginFrame
+psql -h localhost -U postgres -d postgres -c "CREATE DATABASE chatconnect;"
 ```
-> Cửa sổ Đăng nhập sẽ hiện lên. Bạn có thể:
-> - Nhấn **Đăng ký tài khoản** để mở form đăng ký mới.
-> - Nhấn **Quên mật khẩu** để mở form cấp lại mật khẩu ngẫu nhiên qua email.
-> - Nhập username bất kỳ (ví dụ: `nguyen_van_a`) và mật khẩu rồi bấm **Đăng nhập** để vào Khung chat chính.
 
-#### Cách B: Mở trực tiếp Giao diện Chat chính 3 cột (`UserMainFrame`)
+Nhập mật khẩu PostgreSQL khi được yêu cầu. Nếu database `chatconnect` đã tồn tại, sử dụng một tên khác và thay tên tương ứng ở các bước sau. Nếu đã có database ChatConnect tương thích, có thể bỏ qua bước tạo và import.
+
+### 5.3. Bước 3 — Import dữ liệu
+
+Chạy một trong hai nhóm lệnh sau tại thư mục `release/`.
+
+**Linux/macOS:**
+
 ```bash
-java -Dfile.encoding=UTF-8 -cp bin user.UserMainFrame
+PGCLIENTENCODING=UTF8 psql -h localhost -U postgres -d chatconnect -v ON_ERROR_STOP=1 -f chat_app.sql
 ```
-> Lệnh này mở ngay lập tức không gian làm việc chính 3 cột của người dùng (Sidebar danh bạ, Khung chat tin nhắn, và Cột thông tin chi tiết hội thoại).
 
----
+**Windows PowerShell:**
 
-### 🔹 3. Chạy Bộ kiểm thử tự động & Xuất ảnh chụp giao diện (`TestScreens`)
+```powershell
+$env:PGCLIENTENCODING = "UTF8"
+psql -h localhost -U postgres -d chatconnect -v ON_ERROR_STOP=1 -f .\chat_app.sql
+```
+
+Kiểm tra dữ liệu mẫu (lệnh dùng được trên cả hai hệ điều hành):
+
 ```bash
-java -Dfile.encoding=UTF-8 -cp bin user.TestScreens
+psql -h localhost -U postgres -d chatconnect -c "SELECT COUNT(*) FROM users WHERE username LIKE 'ccdemo_%';"
 ```
-> Chương trình sẽ tự động mở lần lượt tất cả 18 màn hình và hộp thoại, chụp ảnh chất lượng cao và tự động lưu vào thư mục `screenshots/` để đưa vào Báo cáo đồ án.
 
----
+Khi import thành công vào database mới, kết quả là 14 tài khoản demo. File `chat_app.sql` đã chứa schema và dữ liệu mẫu; không import lại vào database đang sử dụng.
 
-## 💻 6. Khởi chạy trong IDE (IntelliJ IDEA / Eclipse / VS Code)
+### 5.4. Bước 4 — Cấu hình kết nối
 
-Nếu bạn sử dụng IDE:
-1. Mở thư mục `Java-final-project` trong IDE.
-2. Thiết lập thư mục `src` là **Sources Root**.
-3. Đảm bảo cấu hình Encoding của dự án là **UTF-8**.
-4. Mở trực tiếp các file Java chứa hàm `main` sau và nhấn nút **Run** (hoặc `Shift + F10` / `Ctrl + F5`):
-   - Mở Admin: `src/admin/Main.java`
-   - Mở Đăng nhập: `src/user/LoginFrame.java`
-   - Mở Giao diện Chat: `src/user/UserMainFrame.java`
-   - Chạy kiểm thử tự động: `src/user/TestScreens.java`
+Nếu chưa có `config.properties`, sao chép file cấu hình mẫu tại thư mục gốc project.
+
+**Linux/macOS:**
+
+```bash
+cp ../config.properties.example config.properties
+```
+
+**Windows PowerShell:**
+
+```powershell
+Copy-Item ..\config.properties.example .\config.properties
+```
+
+Mở `release/config.properties` bằng trình soạn thảo văn bản và chỉnh các dòng sau:
+
+```properties
+db.url=jdbc:postgresql://localhost:5432/chatconnect
+db.user=postgres
+db.password=YOUR_DB_PASSWORD
+
+server.host=localhost
+server.port=5555
+```
+
+Thay `YOUR_DB_PASSWORD` bằng mật khẩu PostgreSQL trên máy. Nếu dùng database, tài khoản hoặc cổng khác, sửa các giá trị tương ứng rồi lưu file.
+
+Các cấu hình bổ sung:
+
+- Gửi email đặt lại mật khẩu: `mail.host`, `mail.port`, `mail.user`, `mail.password`.
+- Trợ lý AI: `llm.api.url`, `llm.api.key`, `llm.model`.
+
+Không đưa mật khẩu hoặc API key cá nhân vào Git.
+
+### 5.5. Bước 5 — Khởi chạy Socket Server
+
+Tại thư mục `release/`, chạy:
+
+```bash
+java -jar server.jar
+```
+
+Server phải kết nối được PostgreSQL và lắng nghe trên cổng đã cấu hình (mặc định 5555). Giữ cửa sổ terminal này mở.
+
+### 5.6. Bước 6 — Mở phân hệ quản trị (ChatAdmin)
+
+Mở terminal thứ hai tại cùng thư mục `release/`:
+
+```bash
+java -jar admin.jar
+```
+
+Đăng nhập bằng tài khoản quản trị có sẵn trong database mới:
+
+- Tên đăng nhập: `admin`
+- Mật khẩu: `admin123`
+
+Nếu sử dụng database kiểm thử đã tạo thủ công tài khoản quản trị `admin_test` với mật khẩu `admintest` thì có thể đăng nhập bằng tài khoản đó. Tài khoản này không có sẵn trong `chat_app.sql`.
+
+### 5.7. Bước 7 — Mở phân hệ người dùng (ChatConnect User)
+
+Mở terminal thứ ba tại thư mục `release/`:
+
+```bash
+java -jar user.jar
+```
+
+Đăng nhập bằng tài khoản:
+
+- Tên đăng nhập: `an_nguyen`
+- Mật khẩu: `user123`
+
+Để demo nhắn tin giữa hai người dùng, mở thêm một terminal tại thư mục `release/`:
+
+```bash
+java -jar user.jar
+```
+
+Đăng nhập cửa sổ thứ hai bằng `binh_tran` / `user123`.
+
+### 5.8. Tài khoản demo
+
+Các tài khoản có sẵn khi import `chat_app.sql` vào database mới:
+
+| Phân hệ | Tên đăng nhập | Mật khẩu |
+| --- | --- | --- |
+| Admin | `admin` | `admin123` |
+| User 1 | `an_nguyen` | `user123` |
+| User 2 | `binh_tran` | `user123` |
+| User 3 | `chau_le` | `user123` |
+| User 4 | `dung_pham` | `user123` |
+
+Ngoài ra, có 14 tài khoản mẫu từ `ccdemo_01` đến `ccdemo_14`, mật khẩu ban đầu là `DemoSeed2026!`. Tài khoản `ccdemo_13` được khóa sẵn.
+
+## 6. Xử lý lỗi thường gặp
+
+| Lỗi | Cách xử lý |
+| --- | --- |
+| Không tìm thấy `java` hoặc `psql` | Kiểm tra cài đặt Java/PostgreSQL và PATH. |
+| `UnsupportedClassVersionError` | Sử dụng Java 17 trở lên. |
+| `Unable to access jarfile` | Kiểm tra đang mở terminal tại thư mục `release/`. |
+| Không kết nối được PostgreSQL | Kiểm tra PostgreSQL, tên database, tài khoản và mật khẩu trong config. |
+| Không kết nối được Socket Server | Kiểm tra Server đang chạy và địa chỉ, cổng trong config. |
+| Không đăng nhập được Admin | Kiểm tra tài khoản có quyền quản trị và chưa bị khóa. |
+| Không gửi được email hoặc gọi AI | Kiểm tra cấu hình SMTP hoặc LLM. |
+
+## 7. Biên dịch và chạy từ mã nguồn
+
+Trước tiên, tạo `config.properties` tại thư mục gốc nếu chưa có, sau đó sửa kết nối DB như mục 5.4.
+
+**Linux/macOS:**
+
+```bash
+if [ ! -f config.properties ]; then
+  cp config.properties.example config.properties
+fi
+
+mkdir -p out
+javac -encoding UTF-8 -cp "lib/*" -d out $(find src -name "*.java")
+```
+
+**Windows PowerShell:**
+
+```powershell
+if (-not (Test-Path .\config.properties)) {
+    Copy-Item .\config.properties.example .\config.properties
+}
+
+New-Item -ItemType Directory -Force out | Out-Null
+$sources = @(Get-ChildItem -Path src -Recurse -Filter "*.java" -File |
+    ForEach-Object { $_.FullName })
+javac -encoding UTF-8 -cp "lib/*" -d out $sources
+```
+
+Sau khi biên dịch thành công, mở ba terminal tại thư mục gốc project và chạy lệnh phù hợp:
+
+| Phân hệ | Linux/macOS | Windows (PowerShell/CMD) |
+| --- | --- | --- |
+| Server | `java -cp "out:lib/*" server.ChatServer` | `java -cp "out;lib/*" server.ChatServer` |
+| Admin | `java -cp "out:lib/*" admin.Main` | `java -cp "out;lib/*" admin.Main` |
+| User | `java -cp "out:lib/*" user.LoginFrame` | `java -cp "out;lib/*" user.LoginFrame` |
+
+Nếu chạy trong IDE, cấu hình `src/` là Sources Root, thêm các JAR trong `lib/` vào dependencies và đặt working directory là thư mục gốc project. Khởi chạy lần lượt `server.ChatServer`, `admin.Main` và `user.LoginFrame`.
