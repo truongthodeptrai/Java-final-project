@@ -625,8 +625,6 @@ VALUES
 -- ccdemo_13 starts locked; the other accounts start active.
 -- Reserved test emails use example.invalid; use your own test email for SMTP.
 -- RSA keys are generated normally at first login, never fabricated here.
--- This block is also available as script/seed_admin_statistics.sql.
--- On an existing compatible database, execute ONLY that standalone seed file.
 -- Re-running the complete bundle is a no-op; partial/name conflicts abort.
 -- =====================================================================
 
