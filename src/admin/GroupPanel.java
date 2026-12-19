@@ -73,6 +73,7 @@ public class GroupPanel extends JPanel {
         searchField.setToolTipText("Nhập tên nhóm cần tìm");
 
         String[] sortOptions = {
+            "ID tăng dần",
             "Tên",
             "Ngày tạo"
         };
@@ -349,13 +350,7 @@ public class GroupPanel extends JPanel {
 
         String keyword = searchField.getText().trim();
 
-        String orderBy;
-
-        if ("Ngày tạo".equals(sortFilter.getSelectedItem())) {
-            orderBy = "created_at DESC, id DESC";
-        } else {
-            orderBy = "lower(name) ASC, id ASC";
-        }
+        String orderBy = groupOrderBy(sortFilter.getSelectedItem());
 
         String sql =
             "SELECT id, name, created_at, member_count, " +
@@ -413,6 +408,17 @@ public class GroupPanel extends JPanel {
                 JOptionPane.ERROR_MESSAGE
             );
         }
+    }
+
+    private static String groupOrderBy(Object selectedSort) {
+        if ("Ngày tạo".equals(selectedSort)) {
+            return "created_at DESC, id DESC";
+        }
+        if ("Tên".equals(selectedSort)) {
+            return "lower(name) ASC, id ASC";
+        }
+        // Mặc định sắp xếp ID nhóm tăng dần.
+        return "id ASC";
     }
 
     // Lấy ID nhóm đang được chọn
