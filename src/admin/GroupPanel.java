@@ -6,7 +6,9 @@ import common.DBConnection;
 import javax.swing.*;
 import javax.swing.event.DocumentEvent;
 import javax.swing.event.DocumentListener;
+import javax.swing.table.DefaultTableCellRenderer;
 import javax.swing.table.DefaultTableModel;
+import javax.swing.table.TableColumn;
 import java.awt.*;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -110,7 +112,7 @@ public class GroupPanel extends JPanel {
             }
         };
 
-        groupTable = new JTable(tableModel);
+        groupTable = createResponsiveTable(tableModel);
 
         groupTable.setRowHeight(40);
         groupTable.setFont(
@@ -132,10 +134,7 @@ public class GroupPanel extends JPanel {
         groupTable.setShowVerticalLines(false);
         groupTable.setFillsViewportHeight(true);
 
-        // Ẩn cột ID nhưng vẫn giữ ID trong model
-        groupTable.removeColumn(
-            groupTable.getColumnModel().getColumn(0)
-        );
+        configureGroupTableColumns(groupTable);
 
         JScrollPane scrollPane = new JScrollPane(groupTable);
 
@@ -281,6 +280,68 @@ public class GroupPanel extends JPanel {
         panel.add(description);
 
         return panel;
+    }
+
+    private static JTable createResponsiveTable(DefaultTableModel model) {
+        return new JTable(model) {
+            @Override
+            public boolean getScrollableTracksViewportWidth() {
+                if (getParent() instanceof JViewport viewport) {
+                    int minimumWidth = 0;
+                    for (int i = 0; i < getColumnCount(); i++) {
+                        minimumWidth += getColumnModel().getColumn(i).getMinWidth();
+                    }
+                    return getAutoResizeMode() != AUTO_RESIZE_OFF
+                            && viewport.getExtentSize().width >= minimumWidth;
+                }
+                return super.getScrollableTracksViewportWidth();
+            }
+
+            @Override
+            public String getToolTipText(java.awt.event.MouseEvent event) {
+                int row = rowAtPoint(event.getPoint());
+                int column = columnAtPoint(event.getPoint());
+                if (row < 0 || column < 0) return null;
+                Object value = getValueAt(row, column);
+                return value == null ? null : value.toString();
+            }
+        };
+    }
+
+    private static void configureGroupTableColumns(JTable table) {
+        // Tên nhóm dài được ưu tiên; các cột ID và số lượng giữ gọn.
+        table.setAutoResizeMode(JTable.AUTO_RESIZE_ALL_COLUMNS);
+        setColumnWidths(table, 0, 52, 64, 76);                     // ID
+        setColumnWidths(table, 1, 150, 330, Integer.MAX_VALUE);    // Tên nhóm
+        setColumnWidths(table, 2, 150, 180, 210);                  // Ngày tạo
+        setColumnWidths(table, 3, 84, 100, 136);                    // Thành viên
+        setColumnWidths(table, 4, 100, 120, 150);                   // Quản trị viên
+
+        DefaultTableCellRenderer leftRenderer = new DefaultTableCellRenderer() {
+            @Override
+            public Component getTableCellRendererComponent(
+                    JTable table, Object value, boolean isSelected,
+                    boolean hasFocus, int row, int column) {
+                super.getTableCellRendererComponent(
+                        table, value, isSelected, hasFocus, row, column);
+                setHorizontalAlignment(SwingConstants.LEFT);
+                setBorder(BorderFactory.createCompoundBorder(
+                        getBorder(), BorderFactory.createEmptyBorder(0, 8, 0, 8)));
+                return this;
+            }
+        };
+        for (int i = 0; i < table.getColumnCount(); i++) {
+            table.getColumnModel().getColumn(i).setCellRenderer(leftRenderer);
+        }
+    }
+
+    private static void setColumnWidths(
+            JTable table, int index, int min, int preferred, int max) {
+        TableColumn column = table.getColumnModel().getColumn(index);
+        column.setMinWidth(min);
+        column.setMaxWidth(max);
+        column.setPreferredWidth(preferred);
+        column.setWidth(preferred);
     }
 
     // Đọc danh sách nhóm từ view v_chat_group_summary
@@ -489,7 +550,11 @@ public class GroupPanel extends JPanel {
                 }
             }
 
-            JTable userTable = new JTable(model);
+            JTable userTable = AdminTableStyle.create(model,
+                    new int[]{110, 150, 240},                 // Tên đăng nhập
+                    new int[]{125, 200, Integer.MAX_VALUE},   // Họ và tên
+                    new int[]{110, 125, 150},                 // Vai trò
+                    new int[]{150, 180, 210});                // Ngày tham gia
 
             userTable.setRowHeight(35);
 

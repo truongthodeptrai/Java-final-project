@@ -257,7 +257,11 @@ public class FriendStatisticsPanel extends JPanel {
             }
         };
 
-        table = new JTable(model);
+        table = AdminTableStyle.create(model,
+                new int[]{125, 185, 340},                 // Tên đăng nhập
+                new int[]{145, 245, Integer.MAX_VALUE},   // Họ và tên
+                new int[]{120, 145, 180},                 // Bạn bè trực tiếp
+                new int[]{120, 145, 180});                // Bạn của bạn bè
 
         table.setRowHeight(40);
 

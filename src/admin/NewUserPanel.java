@@ -224,7 +224,11 @@ public class NewUserPanel extends JPanel {
             }
         };
 
-        table = new JTable(model);
+        table = AdminTableStyle.create(model,
+                new int[]{120, 180, 280},                 // Tên đăng nhập
+                new int[]{145, 220, Integer.MAX_VALUE},   // Họ và tên
+                new int[]{170, 280, Integer.MAX_VALUE},   // Email
+                new int[]{145, 170, 210});                // Ngày đăng ký
 
         table.setRowHeight(40);
 

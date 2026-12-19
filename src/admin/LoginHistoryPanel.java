@@ -49,7 +49,10 @@ public class LoginHistoryPanel extends JPanel {
             }
         };
 
-        table = new JTable(model);
+        table = AdminTableStyle.create(model,
+                new int[]{160, 190, 230},                // Thời gian đăng nhập
+                new int[]{125, 200, 340},                // Tên đăng nhập
+                new int[]{145, 270, Integer.MAX_VALUE}); // Họ và tên
 
         styleTable();
 

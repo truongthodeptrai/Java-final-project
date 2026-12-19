@@ -211,7 +211,12 @@ public class ActivityPanel extends JPanel {
             }
         };
 
-        JTable table = new JTable(tableModel);
+        JTable table = AdminTableStyle.create(tableModel,
+                new int[]{120, 170, 280},                 // Tên đăng nhập
+                new int[]{145, 235, Integer.MAX_VALUE},   // Họ và tên
+                new int[]{145, 165, 195},                 // Số lần mở ứng dụng
+                new int[]{160, 180, 215},                 // Số người đã trò chuyện
+                new int[]{160, 180, 215});                // Số nhóm đã trò chuyện
 
         table.setRowHeight(42);
         table.setFont(new Font("Arial", Font.PLAIN, 13));

@@ -749,7 +749,12 @@ public class UserPanel extends JPanel {
                 });
             }
 
-            JTable table = createDialogTable(model);
+            JTable table = createDialogTable(model,
+                    new int[]{150, 170, 210},                 // Thời gian
+                    new int[]{90, 100, 125},                  // Kết quả
+                    new int[]{130, 180, Integer.MAX_VALUE},   // Lý do thất bại
+                    new int[]{105, 140, 190},                 // Địa chỉ IP
+                    new int[]{130, 260, Integer.MAX_VALUE});  // Thiết bị / Trình duyệt
             showDataDialog(table, "Lịch sử đăng nhập - User ID " + userId,
                     "Không có lịch sử đăng nhập cho người dùng này.");
         } catch (SQLException ex) {
@@ -782,7 +787,12 @@ public class UserPanel extends JPanel {
                 });
             }
 
-            JTable table = createDialogTable(model);
+            JTable table = createDialogTable(model,
+                    new int[]{52, 64, 76},                    // ID
+                    new int[]{115, 150, 245},                 // Tên đăng nhập
+                    new int[]{135, 190, Integer.MAX_VALUE},   // Họ và tên
+                    new int[]{170, 270, Integer.MAX_VALUE},   // Email
+                    new int[]{135, 155, 200});                // Ngày kết bạn
             showDataDialog(table, "Danh sách bạn bè - User ID " + userId,
                     "Người dùng này chưa có bạn bè.");
         } catch (SQLException ex) {
@@ -790,9 +800,15 @@ public class UserPanel extends JPanel {
         }
     }
 
-    private JTable createDialogTable(DefaultTableModel model) {
-        JTable table = new JTable(model);
+    private JTable createDialogTable(DefaultTableModel model, int[]... widths) {
+        JTable table = AdminTableStyle.create(model, widths);
         table.setRowHeight(30);
+        table.setFont(new Font("Arial", Font.PLAIN, 13));
+        table.getTableHeader().setFont(new Font("Arial", Font.BOLD, 13));
+        table.getTableHeader().setBackground(new Color(240, 243, 248));
+        table.setSelectionBackground(new Color(225, 235, 250));
+        table.setShowVerticalLines(false);
+        table.setFillsViewportHeight(true);
         table.setAutoCreateRowSorter(true);
         table.getTableHeader().setReorderingAllowed(false);
         return table;

@@ -132,7 +132,10 @@ public class DashboardPanel extends JPanel {
         title.setForeground(TEXT_COLOR);
         panel.add(title, BorderLayout.NORTH);
 
-        JTable table = new JTable(loginModel);
+        JTable table = AdminTableStyle.create(loginModel,
+                new int[]{125, 200, 340},                 // Tên đăng nhập
+                new int[]{145, 270, Integer.MAX_VALUE},   // Họ và tên
+                new int[]{160, 190, 230});                // Thời gian đăng nhập
         table.setFillsViewportHeight(true);
         table.setRowHeight(40);
         table.setFont(new Font("Arial", Font.PLAIN, 13));
