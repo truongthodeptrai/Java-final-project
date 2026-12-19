@@ -21,3 +21,4 @@ Desktop.ini
 .DS_Store
 
 config.properties
+*.dump
